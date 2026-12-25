@@ -147,10 +147,10 @@ function pick(step,items,mem){
 }
 // typing is only possible when the step asks for words to be entered
 const WRITES=/\b(type|write|search|find|send|message|reply|comment|enter|fill|look up|go to|name|save)\b/i;
-function schema(n,step,ban){
+function schema(n,step,ban,keys){
   const s=(a,item,text)=>({type:'object',properties:{action:{const:a},item,text},required:['action','item','text']});
   const no={const:-1},any={type:'string',minLength:1},num={type:'integer',minimum:0,maximum:n-1};
-  return{anyOf:[s('open',no,any),...(WRITES.test(step)&&ban!=='type'?[s('type',n?{anyOf:[no,num]}:no,any)]:[]),s('key',no,{enum:Object.keys(KEYS)}),s('scroll',no,{enum:['up','down']}),s('done',no,{type:'string'}),...(n?[s('click',num,{const:''})]:[])]};
+  return{anyOf:[s('open',no,any),...(WRITES.test(step)&&ban!=='type'?[s('type',n?{anyOf:[no,num]}:no,any)]:[]),s('wait',no,{const:''}),...(keys.length?[s('key',no,{enum:keys})]:[]),s('scroll',no,{enum:['up','down']}),s('done',no,{type:'string'}),...(n?[s('click',num,{const:''})]:[])]};
 }
 const ALIAS={return:'enter',escape:'esc',del:'delete'};
 async function task(goal){
@@ -158,10 +158,20 @@ async function task(goal){
   const me=run=new AbortController(),done=[],stop=()=>me.signal.aborted;
   const act=async c=>{acting=true;try{return await ps(c)}finally{if(run===me)acting=false}};
   let hwnd=target,last='',same=0,fails=0,max=100,end='Stopped after 40 steps';
-  const tried=new Set();
+  const tried=new Set(),used=new Set(),closing=/\b(close|quit|exit|minimi[sz]e)\b/i.test(goal);
+  let prev='',stuck=0,helps=0,waits=0;
+  // wait until the screen stops changing, so loading pages and apps are not rushed
+  const settle=async min=>{
+    await sleep(min);let old='';
+    for(let i=0;i<20&&!stop();i++){
+      const v=await ps({op:'see'}),n=[].concat(v.items||[]),now=v.title+n.map(e=>e.name).join('|');
+      if(now===old&&n.length>=4&&!n.some(e=>/^loading\b/i.test(e.name)))return;
+      old=now;show('Waiting for it to load…');await sleep(600);
+    }
+  };
   let steps=split(goal),mem={};
   let k=0,where='',acted=0,early=0;
-  const next=()=>{k++;acted=early=same=0;last='';mem={}};
+  const next=()=>{k++;acted=early=same=0;last='';mem={};stuck=helps=waits=0};
   bar.hide();overlay();esc();
   try{
     show('Understanding… (Esc stops)');
@@ -181,16 +191,28 @@ async function task(goal){
         // browsers build their control list only after the first request
         for(let w=0;w<3&&[].concat(s.items||[]).length<4;w++){await sleep(800);if(stop())return;s=await ps({op:'see',hwnd:s.hwnd})}
         if(stop())return;
-        const items=[].concat(s.items||[]).slice(0,max);
+        const full=[].concat(s.items||[]),sig=JSON.stringify([s.title,s.focused,full.map(e=>e.name)]);
+        const id=e=>sig+'c'+e.name+e.x+','+e.y;
+        // no closing unless asked, and nothing already tried on this very screen
+        const items=full.filter(e=>(closing||!/^(close|minimi[sz]e)\b/i.test(e.name))&&!used.has(id(e))).slice(0,max);
+        const keys=Object.keys(KEYS).filter(x=>(closing||x!=='ctrl+w')&&!used.has(sig+'k'+x));
+        stuck=sig===prev?stuck+1:0;prev=sig;
         const view=items.map((e,i)=>`${i} ${e.type} ${JSON.stringify(e.name.slice(0,60))}`).join('\n');
         show('Thinking…');
+        if(stuck>=2){
+          if(helps++>=2){end=`I could not finish "${steps[k]}". The screen is not changing.`;break}
+          const h=await ask([{role:'system',content:'A computer task is stuck. Say what is on the screen and one DIFFERENT thing to try. Never suggest closing anything.'},{role:'user',content:`Step: ${steps[k]}\nTried: ${done.slice(-6).join('; ')}\nWindow: ${s.title}\nItems:\n${view}`}],{type:'object',properties:{seeing:{type:'string'},next:{type:'string'}},required:['seeing','next']},me.signal);
+          if(stop())return;
+          done.push(`stuck. On screen: ${h.seeing}. Try instead: ${h.next}`.slice(0,300));stuck=0;same=0;show('Trying another way…');hwnd=s.hwnd;continue;
+        }
         const p=pick(steps[k],items,mem);
         if(p?.done){done.push('completed: '+steps[k]);next();hwnd=s.hwnd;if(k>=steps.length){end='Done';break}continue}
-        const a=p?(p.key?{action:'key',item:-1,text:p.key}:{action:p.type?'type':'click',item:p.i,text:p.type||''}):await ask([{role:'system',content:max>25?system():SYSTEM},{role:'user',content:`Task: ${goal}\nCurrent step ${k+1} of ${steps.length}: ${steps[k]}\nDone so far: ${done.slice(-8).join('; ')||'nothing'}\nWindow: ${JSON.stringify(s.title)}\nFocused: ${JSON.stringify(s.focused)}\nItems:\n${view}`}],schema(items.length,steps[k],same?last.split(' ')[0]:''),me.signal);
+        const a=p?(p.key?{action:'key',item:-1,text:p.key}:{action:p.type?'type':'click',item:p.i,text:p.type||''}):await ask([{role:'system',content:max>25?system():SYSTEM},{role:'user',content:`Task: ${goal}\nCurrent step ${k+1} of ${steps.length}: ${steps[k]}\nDone so far: ${done.slice(-8).join('; ')||'nothing'}\nWindow: ${JSON.stringify(s.title)}\nFocused: ${JSON.stringify(s.focused)}\nItems:\n${view}`}],schema(items.length,steps[k],same?last.split(' ')[0]:'',keys),me.signal);
         if(stop())return;
         let text=String(a.text||'');
         if(a.action==='type'&&/^[^\s/:@=]+(\+[^\s+/:@=]+){2,}$/.test(text))text=text.replace(/\+/g,' ');
         const item=items[a.item],low=text.trim().toLowerCase(),name=Object.hasOwn(ALIAS,low)?ALIAS[low]:low,key=Object.hasOwn(KEYS,name)?KEYS[name]:null;
+        if(a.action==='wait'&&waits++<5){show('Waiting…');await sleep(2000);stuck=0;hwnd=s.hwnd;continue}
         if(a.action==='done'){
           if(!acted&&!early++&&/\b(search|play|type|write|click|send|like|subscribe)\b/i.test(steps[k])){done.push('not done yet: '+steps[k]);hwnd=s.hwnd;continue}
           if(k<steps.length-1){done.push('completed: '+steps[k]);next();hwnd=s.hwnd;continue}
@@ -200,7 +222,7 @@ async function task(goal){
         if(a.action==='open'&&text){if(/^[\w-]+(\.[\w-]+)*\.(com|org|net|io|ai|dev|edu|gov|bd|uk|in|co|app|me|info)(\/\S*)?$/i.test(text))text='https://'+text;cmd={op:'open',text};what='open '+text}
         else if(a.action==='click'&&item){at=item;cmd={op:'click',x:item.x,y:item.y};what=`click "${item.name||item.type}"`}
         else if(a.action==='type'&&text){cmd={op:'type',text};what=`type "${text.slice(0,60)}"`;if(item&&/Edit|ComboBox|Document/.test(item.type)){at=item;first={op:'click',x:item.x,y:item.y,hwnd:s.hwnd};what+=` into "${item.name||item.type}"`}}
-        else if(a.action==='key'&&key){cmd={op:'key',keys:key};what='press '+name}
+        else if(a.action==='key'&&key&&keys.includes(name)){cmd={op:'key',keys:key};what='press '+name}
         else if(a.action==='scroll'){at=item||items[Math.floor(items.length/2)];if(at){cmd={op:'scroll',x:at.x,y:at.y,d:low==='up'?480:-480};what='scroll '+low}}
         if(cmd&&p?.type)cmd.replace=true;
         if(cmd&&p?.dbl)cmd.double=true;
@@ -223,7 +245,9 @@ async function task(goal){
         if(stop())return;
         esc();fails=0;if(!r.stale)acted++;
         done.push(r.stale?what+' (not done, window changed)':what);
-        await sleep(cmd.op==='open'?1000:p?2000:300);
+        if(!r.stale&&cmd.op==='click')used.add(id(item));
+        if(!r.stale&&a.action==='key'&&!p)used.add(sig+'k'+name);
+        await settle(cmd.op==='open'?1500:500);if(stop())return;
         if(p&&!r.stale){if(p.type)mem.typed=true;else mem.clicked=true}
         if(p?.final&&!r.stale){done.push('completed: '+steps[k]);next();if(k>=steps.length){end='Done';break}}
       }catch(e){
