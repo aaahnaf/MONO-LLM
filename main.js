@@ -1,14 +1,74 @@
-const {app,BrowserWindow,Menu,protocol,shell}=require('electron');
-const fs=require('fs'),path=require('path');
-protocol.registerSchemesAsPrivileged([{scheme:'app',privileges:{standard:true,secure:true,supportFetchAPI:true}}]);
+const {app,BrowserWindow,Menu,protocol,shell,ipcMain,session}=require('electron');
+const fs=require('fs'),path=require('path'),net=require('net'),crypto=require('crypto'),{spawn}=require('child_process');
+protocol.registerSchemesAsPrivileged([{scheme:'app',privileges:{standard:true,secure:true,supportFetchAPI:true,stream:true}}]);
+let server,port,web;
+const key=crypto.randomBytes(24).toString('hex');
+const bin=()=>path.join(app.isPackaged?process.resourcesPath:__dirname,'llama',process.platform==='win32'?'llama-server.exe':'llama-server');
+const unload=()=>{server?.kill();server=null};
+const freePort=()=>new Promise(r=>{const s=net.createServer().listen(0,'127.0.0.1',()=>{const p=s.address().port;s.close(()=>r(p))})});
+ipcMain.handle('unload',unload);
+ipcMain.handle('load',async(_,files,o)=>{
+  unload();port=await freePort();
+  const proj=files.find(f=>/mmproj/i.test(path.basename(f)));
+  const model=files.filter(f=>f!==proj).sort()[0];
+  let log='',dead=false;
+  const p=server=spawn(bin(),['-m',model,...(proj?['--mmproj',proj]:[]),'--host','127.0.0.1','--port',String(port),'--api-key',key,'-c',String(o.n_ctx),...(o.n_gpu_layers?[]:['--device','none','-ngl','0']),'--parallel','1','--cache-reuse','256','--spec-type','ngram-mod','--jinja','--reasoning-format','deepseek'],{windowsHide:true});
+  p.stderr.on('data',d=>log=(log+d).slice(-1500));p.stdout.resume();
+  p.on('error',e=>{log=e.message;dead=true});p.on('exit',()=>dead=true);
+  while(!dead){
+    try{if((await fetch(`http://127.0.0.1:${port}/health`)).ok)return{vision:!!proj}}catch{}
+    await new Promise(r=>setTimeout(r,200));
+  }
+  throw new Error(log.trim().split('\n').slice(-3).join(' ')||'engine stopped');
+});
+
+const text=h=>h.replace(/<(script|style|noscript|nav|header|footer)\b[\s\S]*?<\/\1>/gi,' ').replace(/<[^>]+>/g,' ').replace(/&nbsp;/g,' ').replace(/&quot;/g,'"').replace(/&#x27;|&#39;/g,"'").replace(/&amp;/g,'&').replace(/\s+/g,' ').trim();
+const local=u=>/^(localhost|127\.|10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.|0\.|\[)/.test(new URL(u).hostname);
+ipcMain.on('cancel',()=>web?.abort());
+ipcMain.handle('web',async(e,q,onion)=>{
+  web=new AbortController();const stop=web.signal;
+  const ses=session.fromPartition(onion?'tor':'web');
+  // socks5 resolves names inside Tor, and there is no direct fallback
+  if(onion)await ses.setProxy({proxyRules:'socks5://127.0.0.1:9150,socks5://127.0.0.1:9050'});
+  const get=async u=>{
+    if(local(u))throw new Error('blocked address');
+    e.sender.send('site',u);
+    const r=await ses.fetch(u,{signal:AbortSignal.any([stop,AbortSignal.timeout(onion?45000:12000)]),headers:{'User-Agent':'Mozilla/5.0 (Windows NT 10.0; rv:140.0) Gecko/20100101 Firefox/140.0'}});
+    if(!r.ok||!/text|html|json/.test(r.headers.get('content-type')||''))throw new Error('unreadable page '+r.status);
+    return (await r.text()).slice(0,800000);
+  };
+  let links=q.match(/https?:\/\/[^\s<>"]+|\b[a-z2-7]{56}\.onion[^\s<>"]*/gi)?.map(u=>u.startsWith('http')?u:'http://'+u);
+  if(!links){
+    if(onion){
+      // Ahmia filters abuse material out of its index
+      const home=await get('https://ahmia.fi/');
+      const hidden=[...home.matchAll(/<input[^>]*type="hidden"[^>]*>/g)].map(m=>[m[0].match(/name="([^"]*)"/)?.[1],m[0].match(/value="([^"]*)"/)?.[1]||'']).filter(x=>x[0]);
+      const h=await get('https://ahmia.fi/search/?'+new URLSearchParams([['q',q.slice(0,200)],...hidden]));
+      links=[...h.matchAll(/redirect_url=([^"&]+)/g)].map(m=>decodeURIComponent(m[1]));
+    }else{
+      const h=await get('https://html.duckduckgo.com/html/?q='+encodeURIComponent(q.slice(0,300)));
+      links=[...h.matchAll(/class="result__a"[^>]*href="[^"]*uddg=([^"&]+)/g)].map(m=>decodeURIComponent(m[1]));
+    }
+  }
+  const pages=await Promise.allSettled([...new Set(links)].slice(0,5).map(async url=>{
+    const h=await get(url);
+    return{url,title:text(h.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1]||url).slice(0,70),extract:text(h).slice(0,1200)};
+  }));
+  return pages.filter(p=>p.status==='fulfilled').map(p=>p.value).slice(0,3);
+});
+
 app.whenReady().then(()=>{
   const html=fs.readFileSync(path.join(__dirname,'dist','index.html'));
-  // these two isolation headers let the model use several CPU cores
-  protocol.handle('app',()=>new Response(html,{headers:{'Content-Type':'text/html; charset=utf-8','Cross-Origin-Opener-Policy':'same-origin','Cross-Origin-Embedder-Policy':'require-corp'}}));
+  protocol.handle('app',async r=>{
+    const u=new URL(r.url);
+    if(u.pathname.startsWith('/v1/'))return fetch(`http://127.0.0.1:${port}${u.pathname}`,{method:r.method,headers:{'Content-Type':'application/json',Authorization:'Bearer '+key},body:await r.text(),signal:r.signal});
+    return new Response(html,{headers:{'Content-Type':'text/html; charset=utf-8'}});
+  });
   Menu.setApplicationMenu(null);
-  const win=new BrowserWindow({width:1100,height:760,minWidth:420,minHeight:560,backgroundColor:'#050505',title:'GGUF Chat'});
+  const win=new BrowserWindow({width:1100,height:760,minWidth:420,minHeight:560,backgroundColor:'#050505',title:'GGUF Chat',webPreferences:{preload:path.join(__dirname,'preload.js')}});
   win.webContents.setWindowOpenHandler(({url})=>{if(url.startsWith('https://'))shell.openExternal(url);return{action:'deny'}});
   win.webContents.on('will-navigate',e=>e.preventDefault());
   win.loadURL('app://chat/');
 });
+app.on('will-quit',unload);
 app.on('window-all-closed',()=>app.quit());

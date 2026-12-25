@@ -1,1 +1,47 @@
-{"name":"gguf-chat","version":"1.0.0","description":"Offline GGUF chat","author":"GGUF Chat","main":"main.js","scripts":{"build":"node build.js","start":"npm run build && electron .","dist":"npm run build && electron-builder --win --publish never"},"build":{"appId":"com.ggufchat.app","productName":"GGUF Chat","directories":{"output":"out"},"files":["main.js","dist/**"],"win":{"target":"portable"},"portable":{"artifactName":"GGUF-Chat.exe"}},"devDependencies":{"@wllama/wllama":"^4.1.0","dompurify":"^3.5.2","electron":"^45.8.2","electron-builder":"^26.18.0","esbuild":"^0.28.2","marked":"^18.4.4","pdfjs-dist":"^6.5.438"}}
+{
+ "name": "gguf-chat",
+ "version": "1.0.0",
+ "description": "Offline GGUF chat",
+ "author": "GGUF Chat",
+ "main": "main.js",
+ "scripts": {
+  "build": "node build.js",
+  "start": "npm run build && electron .",
+  "dist": "npm run build && electron-builder --win --publish never"
+ },
+ "build": {
+  "appId": "com.ggufchat.app",
+  "productName": "GGUF Chat",
+  "directories": {
+   "output": "out"
+  },
+  "files": [
+   "main.js",
+   "preload.js",
+   "dist/**"
+  ],
+  "win": {
+   "target": "nsis"
+  },
+  "extraResources": [
+   {
+    "from": "llama",
+    "to": "llama"
+   }
+  ],
+  "nsis": {
+   "oneClick": false,
+   "allowToChangeInstallationDirectory": true,
+   "createDesktopShortcut": true,
+   "artifactName": "GGUF-Chat-Setup.exe"
+  }
+ },
+ "devDependencies": {
+  "dompurify": "^3.5.2",
+  "electron": "^45.8.2",
+  "electron-builder": "^26.18.0",
+  "esbuild": "^0.28.2",
+  "marked": "^18.4.4",
+  "pdfjs-dist": "^6.5.438"
+ }
+}

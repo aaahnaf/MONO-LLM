@@ -1,9 +1,13 @@
 # GGUF Chat
-Offline chat for `.gguf` models. GitHub Actions builds the Windows app.
+Chat with `.gguf` models using native llama.cpp (Vulkan GPU or CPU).
 
-## Get the exe
-1. Upload all these files to a new GitHub repository, keeping the folders.
-2. Open the **Actions** tab, choose **Build Windows exe**, then **Run workflow** (it also runs on every push).
-3. Open the finished run and download **GGUF-Chat-Windows** under Artifacts. Unzip it to get `GGUF-Chat.exe`.
+## Install
+Run `GGUF-Chat-Setup.exe`. It is not code-signed: choose **More info > Run anyway**.
 
-The exe is not code-signed, so Windows may warn you: choose **More info > Run anyway**.
+## Web and Onion
+- **Web** searches DuckDuckGo and reads up to 3 pages. You can also paste a link.
+- **Onion** needs Tor Browser open and connected. It searches Ahmia through Tor; you can also paste a .onion link.
+- **Activity** shows the model's thinking and the addresses being visited.
+
+## Build
+Push to GitHub and run the **Build Windows exe** action.

@@ -37,7 +37,7 @@ h1{margin:0;font-size:clamp(26px,4.5vw,34px);font-weight:600;letter-spacing:-.03
 footer{position:relative;width:min(744px,100% - 24px);margin:0 auto;padding-bottom:max(16px,env(safe-area-inset-bottom))}
 #status{position:absolute;bottom:calc(100% + 8px);left:50%;translate:-50% 0;width:max-content;max-width:100%;padding:5px 14px;border:1px solid var(--line);border-radius:99px;background:var(--s);box-shadow:var(--sh);color:var(--mute);font-size:12.5px;opacity:0;transform:translateY(8px);transition:.4s var(--e);pointer-events:none}#status.show{opacity:1;transform:none}
 .composer{padding:8px;border:1px solid transparent;border-radius:28px;background:linear-gradient(var(--s),var(--s)) padding-box,linear-gradient(var(--line),var(--line)) border-box;box-shadow:var(--sh)}
-.busy .composer{background:linear-gradient(var(--s),var(--s)) padding-box,conic-gradient(from var(--a),var(--line) 60%,var(--ink),var(--line)) border-box;animation:turn 1.6s linear infinite}
+.busy .composer{background:linear-gradient(var(--s),var(--s)) padding-box,conic-gradient(from var(--a),var(--line) 60%,var(--ink),var(--line)) border-box;animation:turn 1.6s steps(16) infinite}
 #input{display:block;width:100%;max-height:180px;padding:7px 12px 11px;border:0;outline:0;resize:none;background:none}
 .row{display:flex;align-items:center;gap:6px}.sw input{position:absolute;opacity:0}
 .sw span{display:block;height:34px;padding:0 14px;border:1px solid var(--line);border-radius:99px;color:var(--mute);font-size:13px;line-height:32px;cursor:pointer;transition:.35s var(--e)}.sw span:active{transform:scale(.93)}
@@ -51,15 +51,16 @@ input[type=file]{display:none}
 @keyframes turn{to{--a:360deg}}@keyframes blink{to{background:var(--ink)}}
 @keyframes rise{from{opacity:0;transform:translateY(16px)}}@keyframes pop{from{opacity:0;transform:translateY(18px) scale(.95);filter:blur(7px)}}@keyframes ink{from{opacity:0;filter:blur(4px)}}@keyframes hop{40%{transform:translateY(-6px);opacity:.4}}
 @media(prefers-reduced-motion:reduce){*,*::before{animation:none!important;transition:none!important}}
+.row{flex-wrap:wrap}.noact .think{display:none}.sites{font:12px/1.6 ui-monospace,Consolas,monospace;overflow-wrap:anywhere}.think .tb{max-height:220px;overflow:auto}
 </style></head><body>
 <nav id="side"><b>Chats</b><div id="list"></div><small>Saved only in this browser.</small></nav>
 <header><div class="left"><button class="ic" id="menu" aria-label="Chat history"><svg viewBox="0 0 24 24"><path d="M4 8h16M4 16h10"/></svg></button><button class="model" id="load"><i></i><span id="name">Load model</span></button><input type="file" id="file" accept=".gguf" multiple></div>
 <div class="tools"><button class="ic" id="new" aria-label="New chat"><svg viewBox="0 0 24 24"><path d="M12 5H6a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-6M18 3l3 3-9 9H9v-3z"/></svg></button><button class="ic" id="gear" aria-label="Settings" aria-expanded="false"><svg viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg></button></div></header>
-<aside id="panel"><label>Context size<input type="number" id="ctx" value="4096" step="1024"></label><label>Creativity<input type="range" id="temp" min="0" max="1.5" step="0.1" value="0.7"></label><label>Use GPU<input type="checkbox" id="gpu"></label><textarea id="sys" placeholder="Instructions for the model (optional)"></textarea><small>Context size and GPU apply the next time you load a model.</small></aside>
+<aside id="panel"><label>Context size<input type="number" id="ctx" value="4096" step="1024"></label><label>Creativity<input type="range" id="temp" min="0" max="1.5" step="0.1" value="0.7"></label><label>Use GPU<input type="checkbox" id="gpu" checked></label><textarea id="sys" placeholder="Instructions for the model (optional)"></textarea><small>Context size and GPU apply the next time you load a model.</small></aside>
 <main id="log"><div class="col" id="col"><section id="empty"><h1>How can I help?</h1><p>Load a .gguf model to begin. It runs on your device.</p><div class="ideas"><button>Explain a hard idea simply</button><button>Summarize my file</button><button>Draft an email</button></div></section></div></main>
 <footer><div id="status" role="status"></div><div class="composer"><div id="chips"></div><textarea id="input" rows="1" placeholder="Message your model"></textarea>
 <div class="row"><button class="ic" id="clip" aria-label="Attach files"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button><input type="file" id="attach" multiple>
-<label class="sw"><input type="checkbox" id="think" checked><span>Thinking</span></label><label class="sw"><input type="checkbox" id="web"><span>Web</span></label>
+<label class="sw"><input type="checkbox" id="think" checked><span>Thinking</span></label><label class="sw"><input type="checkbox" id="web"><span>Web</span></label><label class="sw"><input type="checkbox" id="onion"><span>Onion</span></label><label class="sw"><input type="checkbox" id="act" checked><span>Activity</span></label>
 <button class="ic go" id="send" aria-label="Send" disabled><svg viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></svg></button><button class="ic go" id="stop" aria-label="Stop" hidden><svg viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor"/></svg></button></div></div></footer>
 <div id="drop">Drop a model or files</div>
 <!--SCRIPTS-->
