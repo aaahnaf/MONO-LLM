@@ -8,7 +8,7 @@ const $=id=>document.getElementById(id);
 let ai=null, history=[], stop=null, busy=false;
 let timer,files=[];
 const status=(t,stay)=>{const s=$('status');s.textContent=t;s.classList.add('show');clearTimeout(timer);if(!stay)timer=setTimeout(()=>s.classList.remove('show'),5000)};
-const limit=()=>Math.max(2000,((+$('ctx').value||4096)-1500)*3);
+const limit=()=>Math.max(2000,((ai?.info.ctx||+$('ctx').value||4096)-1500)*3);
 const size=m=>typeof m.content==='string'?m.content.length:m.content[0].text.length;
 const el=(tag,cls,text='')=>{const d=document.createElement(tag);d.className=cls;d.textContent=text;return d};
 const near=()=>{const l=$('log');return l.scrollHeight-l.scrollTop-l.clientHeight<120};
@@ -24,7 +24,7 @@ async function load(list){
     if(ai){await ai.exit();ai=null}
     const w=new Native();
     await w.loadModel(list,{n_ctx:+$('ctx').value||4096,n_gpu_layers:$('gpu').checked?999:0});
-    ai=w; $('name').textContent=w.info.name.replace(/\.gguf$/i,''); status('Model ready'+(w.info.vision?' · images':' · text only')+(w.info.audio?' · audio':''));
+    ai=w; $('name').textContent=w.info.name.replace(/\.gguf$/i,''); if($('desk').getAttribute('aria-pressed')!=='true')status('Model ready'+(w.info.vision?' · images':' · text only')+(w.info.audio?' · audio':''));
   }catch(err){$('name').textContent='Load model';status('Could not load the model: '+(err.message||err)+'. Try a smaller one or turn off GPU.',true)}
   document.body.classList.remove('loading');document.body.classList.toggle('ready',!!ai); lock(false);
 }
@@ -117,6 +117,12 @@ function list(){
   $('list').replaceChildren(...chats.map(c=>{const r=el('div','item'),t=el('button','t',c.title),x=el('button','x','×');t.onclick=()=>show(c);x.setAttribute('aria-label','Delete chat');x.onclick=e=>{e.stopPropagation();if(busy)return;chats=chats.filter(y=>y!==c);if(c.id===cur)reset();store()};r.append(t,x);return r}));
   if(!chats.length)$('list').append(el('small','','Your chats will appear here.'));
 }
+async function grow(need){
+  while(need()>limit()&&ai.info.ctx<ai.info.max){
+    const before=ai.info.ctx;status('Making the context bigger…',true);await ai.grow();
+    if(ai.info.ctx<=before)break;status('Context is now '+ai.info.ctx);
+  }
+}
 async function send(){
   const typed=$('input').value.trim(); if(busy||(!typed&&!files.length))return;
   if(!ai)return status('Load a model first');
@@ -130,6 +136,8 @@ async function send(){
   files=[]; chips(); $('input').value=''; $('input').style.height='';
   if(sent.length){const row=el('div','msg files');sent.forEach(f=>row.append(el('span','chip',f.name)));$('empty').hidden=true;$('col').append(row)}
   bubble('user',text); view.push({role:'user',text,names:sent.map(f=>f.name)});
+  lock(true);
+  try{await grow(()=>history.reduce((n,m)=>n+size(m),0)+text.length+docs.reduce((n,f)=>n+f.text.length,0))}catch(err){status('Could not grow the context: '+err.message)}
   const room=Math.floor(limit()/(docs.length||1));
   const attached=docs.map(f=>'File '+f.name+':\n'+f.text.slice(0,room)).join('\n\n');
   const full=attached?attached+'\n\n'+text:text;
@@ -165,7 +173,7 @@ async function send(){
     }
     history.push({role:'user',content:wrap(full)});
     const total=()=>history.reduce((n,m)=>n+size(m),0);
-    if(total()>limit()*1.3)while(history.length>2&&total()>limit()*.8)history.splice(0,2);
+    if(total()>limit())while(history.length>2&&total()>limit()*.8)history.splice(0,2);
     const sys=$('sys').value.trim(), msgs=[...history.slice(0,-1),{role:'user',content:wrap(prompt)}];
     await ai.createChatCompletion({
       messages:sys?[{role:'system',content:sys},...msgs]:msgs,
@@ -212,8 +220,9 @@ addEventListener('keydown',e=>{if(e.key==='Escape'){stop?.abort();$('side').clas
 async function desktop(want){
   const on=await window.native.desktop(want);
   $('desk').setAttribute('aria-pressed',on);localStorage.setItem('desk',on?'1':'');
-  if(want)status(on?'Desktop control on: press / in any app. While on, / is reserved for it.':'Desktop control needs Windows and a free / key',true);
-  else status('Desktop control off');
+  if(!want)status('Desktop control off');
+  else if(!on)status('Desktop control needs Windows and a free / key',true);
 }
+window.native.onDesk(t=>status(t,!t.startsWith('Desktop control ready')));
 $('desk').onclick=()=>desktop($('desk').getAttribute('aria-pressed')!=='true');
 if(localStorage.getItem('desk'))desktop(true);

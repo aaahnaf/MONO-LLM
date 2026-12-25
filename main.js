@@ -7,9 +7,16 @@ const key=crypto.randomBytes(24).toString('hex');
 const bin=()=>path.join(app.isPackaged?process.resourcesPath:__dirname,'llama',process.platform==='win32'?'llama-server.exe':'llama-server');
 const unload=()=>{const p=server;server=null;if(!p?.pid||p.exitCode!==null||p.signalCode!==null)return Promise.resolve();return new Promise(r=>{p.once('exit',r);p.kill()})};
 const freePort=()=>new Promise(r=>{const s=net.createServer().listen(0,'127.0.0.1',()=>{const p=s.address().port;s.close(()=>r(p))})});
-let queue=Promise.resolve(),last=[],gen=new AbortController();
+let cur,queue=Promise.resolve(),last=[],gen=new AbortController();
 ipcMain.on('stopgen',()=>{gen.abort();gen=new AbortController()});
 ipcMain.handle('unload',unload);
+ipcMain.handle('grow',()=>queue=queue.catch(()=>{}).then(async()=>{
+  if(!cur||cur.ctx>=cur.max)return cur?.ctx;
+  const old={...cur};
+  try{await boot(old.model,old.proj,{...old.o,n_ctx:Math.min(old.max,old.ctx*2)})}
+  catch{await boot(old.model,old.proj,{...old.o,n_ctx:old.ctx});cur.max=old.ctx}
+  return cur.ctx;
+}));
 ipcMain.handle('load',(_,files,o)=>queue=queue.catch(()=>{}).then(()=>load(files,o)));
 const words=f=>path.basename(f).toLowerCase().split(/[-_. ]+/).filter(w=>w.length>1&&!/^(mmproj|gguf|model|i?q\d.*|b?f(16|32)|k|m|s)$/.test(w));
 function nearby(model){
@@ -37,7 +44,11 @@ async function boot(model,proj,o){
     if(Date.now()>until){p.kill();throw new Error('the model took too long to load')}
     try{if((await fetch(`http://127.0.0.1:${port}/health`)).ok){
       const m=(await(await fetch(`http://127.0.0.1:${port}/props`,{headers:{Authorization:'Bearer '+key}})).json()).modalities||{};
-      return{vision:!!m.vision,audio:!!m.audio};
+      const auth={headers:{Authorization:'Bearer '+key}};
+      let top=o.n_ctx;try{top=(await(await fetch(`http://127.0.0.1:${port}/v1/models`,auth)).json()).data[0].meta.n_ctx_train||top}catch{}
+      cur={model,proj,o,ctx:o.n_ctx,max:Math.max(o.n_ctx,Math.min(top,131072))};
+      agent.reset();
+      return{vision:!!m.vision,audio:!!m.audio,ctx:cur.ctx,max:cur.max};
     }}catch{}
     await new Promise(r=>setTimeout(r,200));
   }
@@ -94,11 +105,12 @@ app.whenReady().then(()=>{
   win.webContents.on('will-navigate',e=>e.preventDefault());
   win.loadURL('app://chat/');
   app.on('second-instance',()=>{if(win.isDestroyed())return;if(win.isMinimized())win.restore();win.show();win.focus()});
-  agent.setup(win,async(messages,schema,signal)=>{
+  agent.setup(win,async(messages,schema,signal,warm)=>{
     if(!server)throw new Error('open GGUF Chat and load a model first');
-    const r=await fetch(`http://127.0.0.1:${port}/v1/chat/completions`,{method:'POST',signal:AbortSignal.any([signal,AbortSignal.timeout(120000)]),headers:{'Content-Type':'application/json',Authorization:'Bearer '+key},body:JSON.stringify({messages,temperature:0,max_tokens:1200,cache_prompt:true,chat_template_kwargs:{enable_thinking:false},response_format:{type:'json_object',schema}})}).catch(e=>{throw e.message==='fetch failed'?new Error('the model stopped, load it again'):e});
+    const r=await fetch(`http://127.0.0.1:${port}/v1/chat/completions`,{method:'POST',signal:AbortSignal.any([signal,AbortSignal.timeout(120000)]),headers:{'Content-Type':'application/json',Authorization:'Bearer '+key},body:JSON.stringify({messages,temperature:0,max_tokens:warm||1200,cache_prompt:true,chat_template_kwargs:{enable_thinking:false},...(schema&&{response_format:{type:'json_object',schema}})})}).catch(e=>{throw e.message==='fetch failed'?new Error('the model stopped, load it again'):e});
     if(!r.ok)throw new Error((await r.text()).slice(0,150));
-    const out=(await r.json()).choices[0].message.content||'',json=out.replace(/<think>[\s\S]*?<\/think>/g,'').match(/\{[\s\S]*\}/);
+    if(warm)return;
+    const msg=(await r.json()).choices[0].message,out=msg.content||msg.reasoning_content||'',json=out.replace(/<think>[\s\S]*?<\/think>/g,'').match(/\{[\s\S]*\}/);
     if(!json)throw new Error('the model did not answer with an action, try an instruct model');
     return JSON.parse(json[0]);
   });

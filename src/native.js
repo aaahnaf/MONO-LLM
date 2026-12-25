@@ -2,6 +2,7 @@
 const uri=b=>new Promise(r=>{const f=new FileReader();f.onload=()=>r(f.result);f.readAsDataURL(new Blob([b]))});
 export class Native{
   async loadModel(files,o){this.info=await window.native.load([...files],o)}
+  async grow(){this.info.ctx=await window.native.grow()}
   async exit(){await window.native.unload()}
   supportInputModality(k){return this.info[k==='audio'?'audio':'vision']}
   async createChatCompletion({messages,abortSignal,onData,...rest}){

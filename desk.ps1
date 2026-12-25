@@ -68,7 +68,11 @@ function Run($a){
   }
   'key'{Guard;[Windows.Forms.SendKeys]::SendWait($a.keys)}
   'open'{
-   if($a.text -match '^https?://'){Start-Process $a.text;Start-Sleep -m 1500;return @{}}
+   if($a.text -match '^(https?://|spotify:)'){
+    Start-Process $a.text;Start-Sleep -m 1500
+    if($a.text -like 'spotify:*'){$p=Get-Process Spotify -ErrorAction SilentlyContinue|?{$_.MainWindowHandle -ne 0}|Select-Object -First 1;if($p){[void](Front $p.MainWindowHandle)}}
+    return @{}
+   }
    foreach($fresh in $false,$true){
    if($fresh -or -not $script:all){$script:all=@(Get-StartApps)}
    $apps=$script:all|?{$_.Name -notmatch 'PowerShell|Command Prompt|Terminal|Registry|^Run$|WSL|Ubuntu|Git Bash'}
