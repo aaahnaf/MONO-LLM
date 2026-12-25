@@ -158,15 +158,18 @@ async function task(goal){
   const me=run=new AbortController(),done=[],stop=()=>me.signal.aborted;
   const act=async c=>{acting=true;try{return await ps(c)}finally{if(run===me)acting=false}};
   let hwnd=target,last='',same=0,fails=0,max=100,end='Stopped after 40 steps';
-  const tried=new Set(),used=new Set(),closing=/\b(close|quit|exit|minimi[sz]e)\b/i.test(goal);
+  const tried=new Set(),used=new Map(),spent=x=>used.get(x)>=2,mark=x=>used.set(x,(used.get(x)||0)+1),closing=/\b(close|quit|exit|minimi[sz]e)\b/i.test(goal);
   let prev='',stuck=0,helps=0,waits=0;
-  // wait until the screen stops changing, so loading pages and apps are not rushed
+  // wait only until controls have appeared, never more than a few seconds: music and video pages never stop changing
+  let seen=null;
   const settle=async min=>{
-    await sleep(min);let old='';
-    for(let i=0;i<20&&!stop();i++){
-      const v=await ps({op:'see'}),n=[].concat(v.items||[]),now=v.title+n.map(e=>e.name).join('|');
-      if(now===old&&n.length>=4&&!n.some(e=>/^loading\b/i.test(e.name)))return;
-      old=now;show('Waiting for it to load…');await sleep(600);
+    await sleep(min);
+    const until=Date.now()+3000;let last=-9;
+    while(!stop()){
+      seen=await ps({op:'see'});
+      const n=[].concat(seen.items||[]).length;
+      if((n>=4&&Math.abs(n-last)<=3)||Date.now()>=until)return;
+      last=n;await sleep(300);
     }
   };
   let steps=split(goal),mem={};
@@ -187,15 +190,15 @@ async function task(goal){
           await sleep(1800);continue;
         }
         show('Looking… (Esc stops)');
-        let s=await ps({op:'see',hwnd});hwnd=null;
+        let s=seen||await ps({op:'see',hwnd});seen=null;hwnd=null;
         // browsers build their control list only after the first request
-        for(let w=0;w<3&&[].concat(s.items||[]).length<4;w++){await sleep(800);if(stop())return;s=await ps({op:'see',hwnd:s.hwnd})}
+        for(let w=0;w<2&&[].concat(s.items||[]).length<4;w++){await sleep(800);if(stop())return;s=await ps({op:'see',hwnd:s.hwnd})}
         if(stop())return;
         const full=[].concat(s.items||[]),sig=JSON.stringify([s.title,s.focused,full.map(e=>e.name)]);
-        const id=e=>sig+'c'+e.name+e.x+','+e.y;
+        const scr=JSON.stringify([s.title,s.focused]),id=e=>s.title+'|'+e.name.replace(/\d+/g,'')+'|'+e.x+','+e.y;
         // no closing unless asked, and nothing already tried on this very screen
-        const items=full.filter(e=>(closing||!/^(close|minimi[sz]e)\b/i.test(e.name))&&!used.has(id(e))).slice(0,max);
-        const keys=Object.keys(KEYS).filter(x=>(closing||x!=='ctrl+w')&&!used.has(sig+'k'+x));
+        const items=full.filter(e=>(closing||!/^(close|minimi[sz]e)\b/i.test(e.name))&&!spent(id(e))).slice(0,max);
+        const keys=Object.keys(KEYS).filter(x=>(closing||x!=='ctrl+w')&&!spent(scr+x));
         stuck=sig===prev?stuck+1:0;prev=sig;
         const view=items.map((e,i)=>`${i} ${e.type} ${JSON.stringify(e.name.slice(0,60))}`).join('\n');
         show('Thinking…');
@@ -212,7 +215,7 @@ async function task(goal){
         let text=String(a.text||'');
         if(a.action==='type'&&/^[^\s/:@=]+(\+[^\s+/:@=]+){2,}$/.test(text))text=text.replace(/\+/g,' ');
         const item=items[a.item],low=text.trim().toLowerCase(),name=Object.hasOwn(ALIAS,low)?ALIAS[low]:low,key=Object.hasOwn(KEYS,name)?KEYS[name]:null;
-        if(a.action==='wait'&&waits++<5){show('Waiting…');await sleep(2000);stuck=0;hwnd=s.hwnd;continue}
+        if(a.action==='wait'&&waits++<2){show('Waiting…');await sleep(2000);stuck=0;hwnd=s.hwnd;continue}
         if(a.action==='done'){
           if(!acted&&!early++&&/\b(search|play|type|write|click|send|like|subscribe)\b/i.test(steps[k])){done.push('not done yet: '+steps[k]);hwnd=s.hwnd;continue}
           if(k<steps.length-1){done.push('completed: '+steps[k]);next();hwnd=s.hwnd;continue}
@@ -245,8 +248,8 @@ async function task(goal){
         if(stop())return;
         esc();fails=0;if(!r.stale)acted++;
         done.push(r.stale?what+' (not done, window changed)':what);
-        if(!r.stale&&cmd.op==='click')used.add(id(item));
-        if(!r.stale&&a.action==='key'&&!p)used.add(sig+'k'+name);
+        if(!r.stale&&cmd.op==='click')mark(id(item));
+        if(!r.stale&&a.action==='key'&&!p)mark(scr+name);
         await settle(cmd.op==='open'?1500:500);if(stop())return;
         if(p&&!r.stale){if(p.type)mem.typed=true;else mem.clicked=true}
         if(p?.final&&!r.stale){done.push('completed: '+steps[k]);next();if(k>=steps.length){end='Done';break}}
