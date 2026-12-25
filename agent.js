@@ -1,7 +1,7 @@
 // Typed desktop agent for Windows, modelled on Freefall's look -> decide -> act loop.
 const {BrowserWindow,globalShortcut,ipcMain,screen,Tray,Menu,nativeImage,app}=require('electron');
 const fs=require('fs'),path=require('path'),{spawn}=require('child_process');
-const KEYS={enter:'{ENTER}',tab:'{TAB}',esc:'{ESC}',backspace:'{BS}',delete:'{DEL}',up:'{UP}',down:'{DOWN}',left:'{LEFT}',right:'{RIGHT}','ctrl+a':'^a','ctrl+c':'^c','ctrl+s':'^s','ctrl+l':'^l','ctrl+t':'^t','ctrl+f':'^f','ctrl+n':'^n','alt+left':'%{LEFT}','ctrl+k':'^k',space:' ',pageup:'{PGUP}',pagedown:'{PGDN}',home:'{HOME}',end:'{END}'};
+const KEYS={enter:'{ENTER}',tab:'{TAB}',esc:'{ESC}',backspace:'{BS}',delete:'{DEL}',up:'{UP}',down:'{DOWN}',left:'{LEFT}',right:'{RIGHT}','ctrl+a':'^a','ctrl+c':'^c','ctrl+s':'^s','ctrl+l':'^l','ctrl+t':'^t','ctrl+f':'^f','ctrl+n':'^n','alt+left':'%{LEFT}','ctrl+k':'^k',space:' ',pageup:'{PGUP}',pagedown:'{PGDN}',home:'{HOME}',end:'{END}','ctrl+v':'^v','ctrl+w':'^w',f5:'{F5}'};
 const RISKY=/\b(delete|remove|send|pay|buy|order|purchase|submit|format|uninstall|install|confirm|erase|empty|post|publish|share|transfer|discard|don.t save|replace|reset|sign)\b|^(yes|ok)$/i;
 const SYSTEM=`You operate a Windows PC for the user. Reply with ONE next action as JSON with action, item and text. Use item -1 and text "" when unused.
 open: text is an app name or a full https URL. click: item is a number from Items. type: text goes into the text box given by item. key: text is one of ${Object.keys(KEYS).join(', ')}. scroll: text is up or down. done: text is a short result.
@@ -87,25 +87,70 @@ async function confirm(text){
 // "open spotify then search X" becomes two steps, so finishing the first is not the end
 function split(goal){
   const out=[];
-  for(const p of goal.split(/\s*[,;]?\s*\b(?:and then|then|and(?=\s+(?:search|play|open|type|click|write|go|press)\b))\s+/i).filter(Boolean)){
+  for(const p of goal.split(/\s*[,;]?\s*\b(?:and then|then|and(?=\s+(?:like|subscribe|watch|search|play|open|type|click|write|go|press)\b))\s+/i).filter(Boolean)){
     if(/^(type|write)\b/i.test(out.at(-1)||''))out[out.length-1]+=' then '+p;else out.push(p);
   }
   return out;
 }
-const SITE={youtube:'https://www.youtube.com/results?search_query=',google:'https://www.google.com/search?q=',spotify:'spotify:search:'};
-// common steps run directly: instant, and no model mistakes
-function route(step,where){
-  const s=step.trim().replace(/[.!]+$/,'');
-  let m=s.match(/^(?:please )?(?:open|go to|launch|start)\s+(?:the )?([\w+ -]{2,30}?)(?: app)?$/i);
-  if(m){const n=m[1].toLowerCase();if(n.split(' ').length>3||/ (and|in|on|for) /.test(n))return null;return{where:n,text:n==='youtube'?'https://youtube.com':n==='google'?'https://google.com':m[1]}}
-  m=s.match(/^(?:search|search for|find|look up)\s+(?:for )?(.+?)(?:\s+(?:on|in)\s+(spotify|youtube|google))?$/i);
-  const site=m&&(m[2]?.toLowerCase()||(Object.hasOwn(SITE,where)?where:null));
-  return site?{where:site,text:SITE[site]+encodeURIComponent(m[1])}:null;
+// "open X" works for any installed app without asking the model
+function route(step){
+  const m=step.trim().match(/^(?:open|launch|start)\s+(?:the )?([\w+ -]{2,30}?)(?: app)?$/i);
+  return m&&m[1].split(' ').length<4&&!/ (and|in|on|for|file|folder) /i.test(' '+m[1]+' ')?{where:m[1],text:m[1]}:null;
 }
-function schema(n){
+// the user's sentence, typos and all, becomes clear steps before anything is touched
+const PLAN=`You turn a person's computer command into a list of short steps, in order. The command may have typos, missing words or mixed languages. Work out what they mean.
+Each step starts with one of: open, search for, click, play, type, press, save, send, like, follow, subscribe.
+Rules:
+- One action per step.
+- "then", "and then" and a stray "the" often separate steps.
+- A search step holds only the words to search for.
+- Keep names, titles and messages exactly as meant.
+- Never add steps the person did not ask for. "search" alone does not mean play.
+Examples:
+opn spotify serch tyler the creator the play glitter -> {"steps":["open Spotify","search for Tyler the Creator","play Glitter"]}
+go to notepad and write i will be late and save -> {"steps":["open Notepad","type i will be late","save"]}
+open settings bluetooth -> {"steps":["open Settings","click Bluetooth"]}
+chrome weather in dhaka -> {"steps":["open Chrome","search for weather in Dhaka"]}
+search for cats and dogs -> {"steps":["search for cats and dogs"]}`;
+const PLANNED={type:'object',properties:{steps:{type:'array',minItems:1,maxItems:8,items:{type:'string',minLength:3}}},required:['steps']};
+// match what the step names against what is on screen, in any app
+const norm=t=>String(t).toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu,' ').trim();
+const CLICKABLE=/Button|Hyperlink|ListItem|MenuItem|TabItem|TreeItem|DataItem|CheckBox|RadioButton/;
+function pick(step,items,mem){
+  const find=(f,type=CLICKABLE)=>items.findIndex(e=>type.test(e.type)&&f(norm(e.name)));
+  let m=step.match(/^(?:search(?: for)?|look up)\s+(.+)$/i),i;
+  if(m){
+    if(mem.typed)return{key:'enter',final:true};
+    i=find(n=>/search|find/.test(n)&&!/address/.test(n),/Edit|ComboBox/);
+    if(i>=0)return{i,type:m[1]};
+    return !mem.clicked&&(i=find(n=>/^search\b/.test(n)))>=0?{i}:null;
+  }
+  m=step.match(/^(click|press|select|choose|play|like|follow|subscribe|save|pause)\b\s*(?:on )?(.*)$/i);
+  if(!m)return null;
+  const verb=m[1].toLowerCase(),play=verb==='play';
+  if(verb==='press'&&Object.hasOwn(KEYS,m[2].toLowerCase()))return{key:m[2].toLowerCase(),final:true};
+  const t=norm(m[2]).replace(/\b(the|a|an|this|that|button|song|video|track|first|it|one)\b/g,'').replace(/\s+/g,' ').trim();
+  if(!t){
+    if(verb==='click'||verb==='press'||verb==='select'||verb==='choose')return null;
+    i=play?find(n=>/^play /.test(n)):-1;
+    if(i<0)i=find(n=>n===verb||n.startsWith(verb+' '));
+    return i>=0?{i,final:true}:null;
+  }
+  const has=n=>(' '+n+' ').includes(' '+t+' ');
+  i=play?find(n=>/^play /.test(n)&&has(n)):-1;
+  if(i<0)i=find(n=>n===t);
+  if(i<0)i=find(has);
+  if(play&&mem.clicked){const b=find(n=>n==='play',/Button/);if(b>=0)return{i:b,final:true}}
+  if(i<0)return null;
+  const row=/ListItem|DataItem|TreeItem/.test(items[i].type);
+  return{i,dbl:play&&row,final:!play||row||/^play /.test(norm(items[i].name))};
+}
+// typing is only possible when the step asks for words to be entered
+const WRITES=/\b(type|write|search|find|send|message|reply|comment|enter|fill|look up|go to|name|save)\b/i;
+function schema(n,step,ban){
   const s=(a,item,text)=>({type:'object',properties:{action:{const:a},item,text},required:['action','item','text']});
   const no={const:-1},any={type:'string',minLength:1},num={type:'integer',minimum:0,maximum:n-1};
-  return{anyOf:[s('open',no,any),s('type',n?{anyOf:[no,num]}:no,any),s('key',no,{enum:Object.keys(KEYS)}),s('scroll',no,{enum:['up','down']}),s('done',no,{type:'string'}),...(n?[s('click',num,{const:''})]:[])]};
+  return{anyOf:[s('open',no,any),...(WRITES.test(step)&&ban!=='type'?[s('type',n?{anyOf:[no,num]}:no,any)]:[]),s('key',no,{enum:Object.keys(KEYS)}),s('scroll',no,{enum:['up','down']}),s('done',no,{type:'string'}),...(n?[s('click',num,{const:''})]:[])]};
 }
 const ALIAS={return:'enter',escape:'esc',del:'delete'};
 async function task(goal){
@@ -113,11 +158,14 @@ async function task(goal){
   const me=run=new AbortController(),done=[],stop=()=>me.signal.aborted;
   const act=async c=>{acting=true;try{return await ps(c)}finally{if(run===me)acting=false}};
   let hwnd=target,last='',same=0,fails=0,max=100,end='Stopped after 40 steps';
-  const steps=split(goal),tried=new Set();
+  const tried=new Set();
+  let steps=split(goal),mem={};
   let k=0,where='',acted=0,early=0;
-  const next=()=>{k++;acted=early=same=0;last=''};
+  const next=()=>{k++;acted=early=same=0;last='';mem={}};
   bar.hide();overlay();esc();
   try{
+    show('Understanding… (Esc stops)');
+    try{const r=await ask([{role:'system',content:PLAN},{role:'user',content:goal}],PLANNED,me.signal);if(r.steps?.length)steps=r.steps.map(String)}catch(e){if(/load a model/.test(e.message))throw e}
     for(let step=0;step<40&&!stop();step++){
       try{
         const d=!tried.has(k)&&route(steps[k],where);tried.add(k);
@@ -134,14 +182,17 @@ async function task(goal){
         for(let w=0;w<3&&[].concat(s.items||[]).length<4;w++){await sleep(800);if(stop())return;s=await ps({op:'see',hwnd:s.hwnd})}
         if(stop())return;
         const items=[].concat(s.items||[]).slice(0,max);
-        const view=items.map((e,i)=>`${i} ${e.type} ${JSON.stringify(e.name)}`).join('\n');
+        const view=items.map((e,i)=>`${i} ${e.type} ${JSON.stringify(e.name.slice(0,60))}`).join('\n');
         show('Thinking…');
-        const a=await ask([{role:'system',content:max>25?system():SYSTEM},{role:'user',content:`Task: ${goal}\nCurrent step ${k+1} of ${steps.length}: ${steps[k]}\nDone so far: ${done.slice(-8).join('; ')||'nothing'}\nWindow: ${JSON.stringify(s.title)}\nFocused: ${JSON.stringify(s.focused)}\nItems:\n${view}`}],schema(items.length),me.signal);
+        const p=pick(steps[k],items,mem);
+        if(p?.done){done.push('completed: '+steps[k]);next();hwnd=s.hwnd;if(k>=steps.length){end='Done';break}continue}
+        const a=p?(p.key?{action:'key',item:-1,text:p.key}:{action:p.type?'type':'click',item:p.i,text:p.type||''}):await ask([{role:'system',content:max>25?system():SYSTEM},{role:'user',content:`Task: ${goal}\nCurrent step ${k+1} of ${steps.length}: ${steps[k]}\nDone so far: ${done.slice(-8).join('; ')||'nothing'}\nWindow: ${JSON.stringify(s.title)}\nFocused: ${JSON.stringify(s.focused)}\nItems:\n${view}`}],schema(items.length,steps[k],same?last.split(' ')[0]:''),me.signal);
         if(stop())return;
         let text=String(a.text||'');
+        if(a.action==='type'&&/^[^\s/:@=]+(\+[^\s+/:@=]+){2,}$/.test(text))text=text.replace(/\+/g,' ');
         const item=items[a.item],low=text.trim().toLowerCase(),name=Object.hasOwn(ALIAS,low)?ALIAS[low]:low,key=Object.hasOwn(KEYS,name)?KEYS[name]:null;
         if(a.action==='done'){
-          if(!acted&&!early++&&/\b(search|play|type|write|click|send)\b/i.test(steps[k])){done.push('not done yet: '+steps[k]);hwnd=s.hwnd;continue}
+          if(!acted&&!early++&&/\b(search|play|type|write|click|send|like|subscribe)\b/i.test(steps[k])){done.push('not done yet: '+steps[k]);hwnd=s.hwnd;continue}
           if(k<steps.length-1){done.push('completed: '+steps[k]);next();hwnd=s.hwnd;continue}
           end=text||'Done';break;
         }
@@ -151,11 +202,13 @@ async function task(goal){
         else if(a.action==='type'&&text){cmd={op:'type',text};what=`type "${text.slice(0,60)}"`;if(item&&/Edit|ComboBox|Document/.test(item.type)){at=item;first={op:'click',x:item.x,y:item.y,hwnd:s.hwnd};what+=` into "${item.name||item.type}"`}}
         else if(a.action==='key'&&key){cmd={op:'key',keys:key};what='press '+name}
         else if(a.action==='scroll'){at=item||items[Math.floor(items.length/2)];if(at){cmd={op:'scroll',x:at.x,y:at.y,d:low==='up'?480:-480};what='scroll '+low}}
+        if(cmd&&p?.type)cmd.replace=true;
+        if(cmd&&p?.dbl)cmd.double=true;
         if(!cmd){done.push('invalid reply, use a listed item or key');hwnd=s.hwnd;if(++fails>3){end='The model keeps giving unusable answers, try another one';break}continue}
         if(cmd.op!=='open')cmd.hwnd=s.hwnd;
         same=what===last?same+1:0;last=what;
         if(same>(/^(scroll|press)/.test(what)?6:2)){end='Stopped: the model kept repeating "'+what+'"';break}
-        const risky=(key==='{ENTER}'&&!/search|address|url|find/i.test(s.focused))||(a.action==='key'&&key==='{DEL}')||(a.action==='click'&&!/Edit|ComboBox|Document/.test(item.type)&&RISKY.test(item.name))||(cmd.op==='open'&&text.startsWith('http')&&text.length>100);
+        const risky=(key==='{ENTER}'&&!p?.key&&!/search|address|url|find/i.test(s.focused))||(a.action==='key'&&key==='{DEL}')||(a.action==='click'&&!/Edit|ComboBox|Document/.test(item.type)&&RISKY.test(item.name))||(cmd.op==='open'&&text.startsWith('http')&&text.length>100);
         if(risky){
           const yes=await confirm(`Allow: ${what.slice(0,120)} in "${String(s.title||'this window').slice(0,40)}"?`);
           if(stop())return;
@@ -170,7 +223,9 @@ async function task(goal){
         if(stop())return;
         esc();fails=0;if(!r.stale)acted++;
         done.push(r.stale?what+' (not done, window changed)':what);
-        await sleep(cmd.op==='open'?1000:300);
+        await sleep(cmd.op==='open'?1000:p?2000:300);
+        if(p&&!r.stale){if(p.type)mem.typed=true;else mem.clicked=true}
+        if(p?.final&&!r.stale){done.push('completed: '+steps[k]);next();if(k>=steps.length){end='Done';break}}
       }catch(e){
         if(stop())return;
         esc();
@@ -180,6 +235,7 @@ async function task(goal){
       }
     }
     if(!stop())show(end);
+  }catch(e){if(!stop())show('Failed: '+e.message)
   }finally{
     if(run===me){run=null;globalShortcut.unregister('Escape');hotkey();timer=setTimeout(()=>{if(!run&&alive())fx.hide()},6000)}
   }

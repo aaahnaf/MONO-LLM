@@ -26,7 +26,7 @@ async function load(list){
     await w.loadModel(list,{n_ctx:+$('ctx').value||4096,n_gpu_layers:$('gpu').checked?999:0});
     ai=w; $('name').textContent=w.info.name.replace(/\.gguf$/i,''); if($('desk').getAttribute('aria-pressed')!=='true')status('Model ready'+(w.info.vision?' · images':' · text only')+(w.info.audio?' · audio':''));
   }catch(err){$('name').textContent='Load model';status('Could not load the model: '+(err.message||err)+'. Try a smaller one or turn off GPU.',true)}
-  document.body.classList.remove('loading');document.body.classList.toggle('ready',!!ai); lock(false);
+  document.body.classList.remove('loading');document.body.classList.toggle('ready',!!ai); await roomForDesktop(); lock(false);
 }
 function chips(){
   $('chips').replaceChildren(...files.map(f=>{const c=el('span','chip',f.name),x=el('button','','×');x.setAttribute('aria-label','Remove '+f.name);x.onclick=()=>{files=files.filter(y=>y!==f);chips()};c.append(x);return c}));
@@ -122,6 +122,10 @@ async function grow(need){
     const before=ai.info.ctx;status('Making the context bigger…',true);await ai.grow();
     if(ai.info.ctx<=before)break;status('Context is now '+ai.info.ctx);
   }
+}
+async function roomForDesktop(){
+  if(!ai||$('desk').getAttribute('aria-pressed')!=='true'||ai.info.ctx>=8192||ai.info.ctx>=ai.info.max)return;
+  try{status('Making room for desktop mode…',true);await ai.grow()}catch(err){status('Could not grow the context: '+err.message)}
 }
 async function send(){
   const typed=$('input').value.trim(); if(busy||(!typed&&!files.length))return;
@@ -219,7 +223,8 @@ addEventListener('click',e=>{if(e.target.isConnected&&!$('side').contains(e.targ
 addEventListener('keydown',e=>{if(e.key==='Escape'){stop?.abort();$('side').classList.remove('open');$('panel').classList.remove('open')}});
 async function desktop(want){
   const on=await window.native.desktop(want);
-  $('desk').setAttribute('aria-pressed',on);localStorage.setItem('desk',on?'1':'');
+  $('desk').setAttribute('aria-pressed',on);
+  if(on&&!busy){lock(true);await roomForDesktop();lock(false)}localStorage.setItem('desk',on?'1':'');
   if(!want)status('Desktop control off');
   else if(!on)status('Desktop control needs Windows and a free / key',true);
 }

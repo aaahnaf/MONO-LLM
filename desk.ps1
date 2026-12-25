@@ -29,7 +29,7 @@ function Guard{
 }
 function See($h){
  $w=$AE::FromHandle($h)
- $types='Button','SplitButton','Edit','Document','ListItem','MenuItem','TabItem','Hyperlink','CheckBox','RadioButton','ComboBox','TreeItem','DataItem'
+ $types='Button','SplitButton','Edit','Document','ListItem','MenuItem','TabItem','Hyperlink','CheckBox','RadioButton','ComboBox','TreeItem','DataItem','Slider','Spinner'
  $or=[Windows.Automation.OrCondition]::new([Windows.Automation.Condition[]]($types|%{New-Object Windows.Automation.PropertyCondition($AE::ControlTypeProperty,[Windows.Automation.ControlType]::$_)}))
  $vis=New-Object Windows.Automation.PropertyCondition($AE::IsOffscreenProperty,$false)
  $c=New-Object Windows.Automation.CacheRequest
@@ -40,7 +40,7 @@ function See($h){
  foreach($e in $all){
   $i=$e.Cached;$r=$i.BoundingRectangle
   if($r.IsEmpty -or $r.Width -lt 3 -or $i.IsPassword -or -not $i.IsEnabled){continue}
-  $n="$($i.Name)" -replace '\s+',' ';if($n.Length -gt 50){$n=$n.Substring(0,50)}
+  $n="$($i.Name)" -replace '\s+',' ';if($n.Length -gt 120){$n=$n.Substring(0,120)}
   $o=@{type=($i.ControlType.ProgrammaticName -replace 'ControlType\.','');name=$n;x=[int]($r.X+$r.Width/2);y=[int]($r.Y+$r.Height/2)}
   if($n -or $o.type -match 'Edit|Document|Combo'){$named+=$o}else{$other+=$o}
   if($named.Count -ge 90){break}
@@ -56,10 +56,11 @@ function Run($a){
    for($n=0;$n -lt 20 -and $f -eq [IntPtr]::Zero;$n++){Start-Sleep -m 100;$f=[W.U]::GetForegroundWindow()}
    if($f -eq [IntPtr]::Zero){throw 'no window is active'}
    return See $f}
-  'click'{[void][W.U]::SetCursorPos($a.x,$a.y);Start-Sleep -m 60;[W.U]::mouse_event(2,0,0,0,0);[W.U]::mouse_event(4,0,0,0,0)}
+  'click'{[void][W.U]::SetCursorPos($a.x,$a.y);Start-Sleep -m 60;[W.U]::mouse_event(2,0,0,0,0);[W.U]::mouse_event(4,0,0,0,0);if($a.double){Start-Sleep -m 80;[W.U]::mouse_event(2,0,0,0,0);[W.U]::mouse_event(4,0,0,0,0)}}
   'scroll'{[void][W.U]::SetCursorPos($a.x,$a.y);[W.U]::mouse_event(0x800,0,0,$a.d,0)}
   'type'{
    Guard;if($AE::FocusedElement.Current.IsPassword){throw 'will not type into a password box'}
+   if($a.replace){[Windows.Forms.SendKeys]::SendWait('^a')}
    $lines=$a.text -split "`r?`n"
    for($k=0;$k -lt $lines.Count;$k++){
     if($k){[Windows.Forms.SendKeys]::SendWait('+{ENTER}')}
