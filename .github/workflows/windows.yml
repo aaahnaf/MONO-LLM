@@ -15,9 +15,13 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
+      - shell: pwsh
+        run: |
+          Invoke-WebRequest https://github.com/ggml-org/llama.cpp/releases/download/b13435/llama-b13435-bin-win-vulkan-x64.zip -OutFile llama.zip
+          Expand-Archive llama.zip llama
       - run: npm run dist
       - uses: actions/upload-artifact@v7
         with:
           name: GGUF-Chat-Windows
-          path: out/GGUF-Chat.exe
+          path: out/GGUF-Chat-Setup.exe
           if-no-files-found: error
