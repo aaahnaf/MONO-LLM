@@ -17,31 +17,68 @@ function bubble(who,text){$('empty').hidden=true;const d=el('div','msg '+who,tex
 function reset(){history=[];files=[];chips();cur=Date.now();view=[];$('col').querySelectorAll('.msg').forEach(n=>n.remove());$('empty').hidden=false}
 function lock(v){busy=v;$('send').disabled=v||!ai;$('stop').hidden=!stop;$('send').hidden=!!stop;document.body.classList.toggle('busy',v);$('load').disabled=v}
 async function load(list){
-  if(!list.length||busy)return;
-  lock(true); document.body.className='loading busy'; $('name').textContent='Loading…'; status('Loading your model. This can take a minute.',true);
+  if(!list.length)return;
+  if(busy)return status('Wait for the current task to finish, then load the model');
+  lock(true); document.body.classList.remove('ready');document.body.classList.add('loading'); $('name').textContent='Loading…'; status('Loading your model. This can take a minute.',true);
   try{
     if(ai){await ai.exit();ai=null}
     const w=new Native();
     await w.loadModel(list,{n_ctx:+$('ctx').value||4096,n_gpu_layers:$('gpu').checked?999:0});
-    ai=w; $('name').textContent=(list.find(f=>!/mmproj/i.test(f.name))||list[0]).name.replace(/\.gguf$/i,''); status('Model ready');
+    ai=w; $('name').textContent=w.info.name.replace(/\.gguf$/i,''); status('Model ready'+(w.info.vision?' · images':' · text only')+(w.info.audio?' · audio':''));
   }catch(err){$('name').textContent='Load model';status('Could not load the model: '+(err.message||err)+'. Try a smaller one or turn off GPU.',true)}
-  document.body.className=ai?'ready':''; lock(false);
+  document.body.classList.remove('loading');document.body.classList.toggle('ready',!!ai); lock(false);
 }
 function chips(){
   $('chips').replaceChildren(...files.map(f=>{const c=el('span','chip',f.name),x=el('button','','×');x.setAttribute('aria-label','Remove '+f.name);x.onclick=()=>{files=files.filter(y=>y!==f);chips()};c.append(x);return c}));
 }
+async function unzip(f){
+  const b=new Uint8Array(await f.arrayBuffer()),v=new DataView(b.buffer),out={};
+  let e=b.length-22; while(e>=0&&v.getUint32(e,true)!==0x06054b50)e--;
+  if(e<0)throw new Error('this Office file is damaged');
+  for(let n=v.getUint16(e+10,true),p=v.getUint32(e+16,true);n--;){
+    const method=v.getUint16(p+10,true),len=v.getUint32(p+20,true),nl=v.getUint16(p+28,true),at=v.getUint32(p+42,true);
+    const name=new TextDecoder().decode(b.subarray(p+46,p+46+nl));
+    if(/^(word\/document|ppt\/slides\/slide\d+|xl\/sharedStrings|xl\/worksheets\/sheet\d+)\.xml$/.test(name)){
+      const start=at+30+v.getUint16(at+26,true)+v.getUint16(at+28,true),data=new Blob([b.subarray(start,start+len)]);
+      out[name]=await new Response(method?data.stream().pipeThrough(new DecompressionStream('deflate-raw')):data).text();
+    }
+    p+=46+nl+v.getUint16(p+30,true)+v.getUint16(p+32,true);
+  }
+  return out;
+}
+const xml=s=>new DOMParser().parseFromString(s,'application/xml');
+const tags=(n,t)=>[...n.getElementsByTagNameNS('*',t)];
+async function office(f){
+  const z=await unzip(f),names=Object.keys(z).sort((a,b)=>a.localeCompare(b,undefined,{numeric:true}));
+  if(/\.xlsx$/i.test(f.name)){
+    const strings=z['xl/sharedStrings.xml']?tags(xml(z['xl/sharedStrings.xml']),'si').map(s=>tags(s,'t').map(t=>t.textContent).join('')):[];
+    return names.filter(n=>n.includes('sheets/')).map(n=>tags(xml(z[n]),'row').map(r=>tags(r,'c').map(c=>{const x=tags(c,'v')[0]?.textContent;return c.getAttribute('t')==='s'?strings[x]:x??c.textContent}).join('\t')).join('\n')).join('\n\n');
+  }
+  return names.map(n=>tags(xml(z[n]),'p').map(p=>tags(p,'t').map(t=>t.textContent).join('')).join('\n')).join('\n\n');
+}
+async function picture(f){
+  const bmp=await createImageBitmap(f),k=Math.min(1,1536/Math.max(bmp.width,bmp.height)),c=document.createElement('canvas');
+  c.width=Math.round(bmp.width*k);c.height=Math.round(bmp.height*k);c.getContext('2d').drawImage(bmp,0,0,c.width,c.height);
+  return (await new Promise(r=>c.toBlob(r,'image/png'))).arrayBuffer();
+}
 async function read(f){
-  if(/^image\/(png|jpeg)$/.test(f.type))return {name:f.name,image:await f.arrayBuffer()};
+  const name=f.name;
+  if(/\.(png|jpe?g|webp|gif|bmp|avif)$/i.test(name))return {name,image:await picture(f)};
+  const sound=name.match(/\.(wav|mp3)$/i);
+  if(sound)return {name,audio:await f.arrayBuffer(),format:sound[1].toLowerCase()};
   let text='';
-  if(/\.pdf$/i.test(f.name)){
+  if(/\.pdf$/i.test(name)){
     const doc=await pdfjs.getDocument({data:new Uint8Array(await f.arrayBuffer())}).promise;
     for(let p=1;p<=doc.numPages&&text.length<=limit();p++){const c=await(await doc.getPage(p)).getTextContent();text+=c.items.map(x=>(x.str||'')+(x.hasEOL?'\n':'')).join('')+'\n'}
-    if(!text.trim())throw new Error('this PDF has no text in it, it may be a scan');
-  }else{
-    text=await f.slice(0,2e6).text();
-    if(text.includes('\u0000'))throw new Error('this file type is not supported');
+    if(!text.trim())throw new Error('this PDF has no text in it, it may be a scan. Attach screenshots to a vision model instead');
+  }else if(/\.(docx|pptx|xlsx)$/i.test(name))text=await office(f);
+  else{
+    const b=new Uint8Array(await f.slice(0,2e6).arrayBuffer());
+    const enc=b[0]===255&&b[1]===254?'utf-16le':b[0]===254&&b[1]===255?'utf-16be':'utf-8';
+    text=new TextDecoder(enc).decode(b);
+    if(text.includes('\u0000'))throw new Error('only text, code, PDF, Word, Excel, PowerPoint, images, WAV and MP3 can be read');
   }
-  return {name:f.name,text};
+  return {name,text};
 }
 async function add(list){
   const models=list.filter(f=>/\.gguf$/i.test(f.name));
@@ -83,8 +120,12 @@ function list(){
 async function send(){
   const typed=$('input').value.trim(); if(busy||(!typed&&!files.length))return;
   if(!ai)return status('Load a model first');
-  const images=files.filter(f=>f.image), docs=files.filter(f=>!f.image), sent=files;
-  if(images.length&&!ai.supportInputModality('image'))return status('This model cannot see images. Load a vision model together with its mmproj file.',true);
+  const images=files.filter(f=>f.image), sounds=files.filter(f=>f.audio), docs=files.filter(f=>f.text!==undefined), sent=files;
+  if(images.length&&!ai.supportInputModality('image'))return status('No image support loaded. Put the model’s mmproj file in the same folder and load the model again.',true);
+  if(sounds.length&&!ai.supportInputModality('audio'))return status('This model and mmproj cannot hear audio.',true);
+  document.querySelectorAll('.retry').forEach(b=>b.remove());
+  // drop attachments that a newly loaded model cannot read
+  history=history.map(m=>Array.isArray(m.content)?{...m,content:m.content.filter(p=>p.type==='text'||ai.supportInputModality(p.type))}:m);
   const text=typed||'Describe or summarize the attached files.';
   files=[]; chips(); $('input').value=''; $('input').style.height='';
   if(sent.length){const row=el('div','msg files');sent.forEach(f=>row.append(el('span','chip',f.name)));$('empty').hidden=true;$('col').append(row)}
@@ -92,7 +133,7 @@ async function send(){
   const room=Math.floor(limit()/(docs.length||1));
   const attached=docs.map(f=>'File '+f.name+':\n'+f.text.slice(0,room)).join('\n\n');
   const full=attached?attached+'\n\n'+text:text;
-  const wrap=t=>images.length?[{type:'text',text:t},...images.map(f=>({type:'image',data:f.image}))]:t;
+  const wrap=t=>images.length||sounds.length?[{type:'text',text:t},...images.map(f=>({type:'image',data:f.image})),...sounds.map(f=>({type:'audio',data:f.audio,format:f.format}))]:t;
   if(docs.some(f=>f.text.length>room))status('Long file: only the first part fits. Raise the context size to include more.',true);
   const out=bubble('bot',''), think=el('details','think'), tbody=el('div','tb'), body=el('div','body live'), dots=el('div','dots');
   think.append(el('summary','','Thinking'),tbody); think.hidden=true; think.open=true; dots.append(el('i',''),el('i',''),el('i',''));
@@ -136,7 +177,12 @@ async function send(){
   paint(); dots.remove(); body.classList.remove('live');
   if(pages.length&&reply){const s=el('div','src');pages.forEach(p=>{const l=el('a','',p.title);l.href=p.url;l.target='_blank';l.rel='noopener';s.append(l)});out.append(s)}
   if(reply)history.push({role:'assistant',content:reply});
-  else{if(history.at(-1)?.role==='user')history.pop();if(!(thinking&&reason+raw))out.remove();view.pop()}
+  else{
+    if(history.at(-1)?.role==='user')history.pop();view.pop();
+    if(!(thinking&&reason+raw)){out.previousElementSibling.remove();if(sent.length)out.previousElementSibling.remove();out.remove();$('empty').hidden=view.length>0}
+    // give the message and files back so nothing has to be redone
+    files=sent.concat(files);chips();if(!$('input').value)$('input').value=typed;
+  }
   if(reply){view.push({role:'bot',text:reply});save();
     const speed=tps?tps.toFixed(1)+' tokens/s':'';
     actions(out,reply,speed,()=>{if(busy)return;history.splice(-2);view.splice(-2);out.previousElementSibling.remove();if(sent.length)out.previousElementSibling.remove();out.remove();files=sent;$('input').value=typed;send()})}

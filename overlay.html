@@ -1,0 +1,7 @@
+<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none';script-src 'unsafe-inline';style-src 'unsafe-inline'">
+<style>body{margin:0;overflow:hidden;background:transparent;font:14px system-ui;color:#fff}#c{position:fixed;left:0;top:0;transition:transform .25s cubic-bezier(.2,.8,.2,1)}#c b{position:absolute;left:18px;top:20px;background:#6366f1;border-radius:8px;padding:2px 7px;font-size:11px}#r{position:absolute;left:-16px;top:-16px;width:32px;height:32px;border:3px solid #818cf8;border-radius:50%;opacity:0}.go{animation:r .5s}@keyframes r{from{opacity:1;transform:scale(.2)}to{opacity:0;transform:scale(1.5)}}#p{position:fixed;bottom:24px;left:50%;transform:translateX(-50%);background:#111e;border:1px solid #6366f1;border-radius:20px;padding:9px 18px;max-width:70%}</style>
+<div id="c"><div id="r"></div><svg width="24" height="24"><path d="M2 2l7 19 3-8 8-3z" fill="#6366f1" stroke="#fff" stroke-width="1.5"/></svg><b>AI</b></div><div id="p"></div>
+<script>
+c.style.transform=`translate(${innerWidth/2}px,${innerHeight/2}px)`;
+desk.onStatus(({text,x,y,click})=>{if(text)p.textContent=text;if(x!=null)c.style.transform=`translate(${x}px,${y}px)`;if(click){r.className='';r.offsetWidth;r.className='go'}});
+</script>

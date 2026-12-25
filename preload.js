@@ -6,6 +6,7 @@ contextBridge.exposeInMainWorld('native',{
   unload:()=>ipc.invoke('unload'),
   web:(q,onion,onSite)=>{cb=onSite;return ipc.invoke('web',q,onion)},
   cancel:()=>ipc.send('cancel'),
+  stopGen:()=>ipc.send('stopgen'),
   desktop:v=>ipc.invoke('desk-enable',v)
 });
 contextBridge.exposeInMainWorld('desk',{

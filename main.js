@@ -5,25 +5,47 @@ protocol.registerSchemesAsPrivileged([{scheme:'app',privileges:{standard:true,se
 let server,port,web;
 const key=crypto.randomBytes(24).toString('hex');
 const bin=()=>path.join(app.isPackaged?process.resourcesPath:__dirname,'llama',process.platform==='win32'?'llama-server.exe':'llama-server');
-const unload=()=>{server?.kill();server=null};
+const unload=()=>{const p=server;server=null;if(!p?.pid||p.exitCode!==null||p.signalCode!==null)return Promise.resolve();return new Promise(r=>{p.once('exit',r);p.kill()})};
 const freePort=()=>new Promise(r=>{const s=net.createServer().listen(0,'127.0.0.1',()=>{const p=s.address().port;s.close(()=>r(p))})});
+let queue=Promise.resolve(),last=[],gen=new AbortController();
+ipcMain.on('stopgen',()=>{gen.abort();gen=new AbortController()});
 ipcMain.handle('unload',unload);
-ipcMain.handle('load',async(_,files,o)=>{
-  unload();port=await freePort();
-  const proj=files.find(f=>/mmproj/i.test(path.basename(f)));
-  const model=files.filter(f=>f!==proj).sort()[0];
+ipcMain.handle('load',(_,files,o)=>queue=queue.catch(()=>{}).then(()=>load(files,o)));
+const words=f=>path.basename(f).toLowerCase().split(/[-_. ]+/).filter(w=>w.length>1&&!/^(mmproj|gguf|model|i?q\d.*|b?f(16|32)|k|m|s)$/.test(w));
+function nearby(model){
+  const dir=path.dirname(model),w=words(model);
+  return fs.readdirSync(dir).filter(f=>/mmproj.*\.gguf$/i.test(f)).map(f=>[words(f).filter(x=>w.includes(x)).length,path.join(dir,f)]).sort((a,b)=>b[0]-a[0]).find(x=>x[0])?.[1];
+}
+async function load(files,o){
+  const picked=files.find(f=>/mmproj/i.test(path.basename(f)));
+  let models=files.filter(f=>!/mmproj/i.test(path.basename(f))).sort();
+  if(!models.length)models=last;
+  if(!models.length)throw new Error('that is only the vision add-on (mmproj). Select the model too');
+  const model=models[0],auto=picked?null:nearby(model);
+  let info;
+  try{info=await boot(model,picked||auto,o)}catch(e){if(!auto)throw e;info=await boot(model,null,o)}
+  last=models;return{...info,name:path.basename(model)};
+}
+async function boot(model,proj,o){
+  await unload();port=await freePort();
   let log='',dead=false;
   const p=server=spawn(bin(),['-m',model,...(proj?['--mmproj',proj]:[]),'--host','127.0.0.1','--port',String(port),'--api-key',key,'-c',String(o.n_ctx),...(o.n_gpu_layers?[]:['--device','none','-ngl','0']),'--parallel','1','--cache-reuse','256','--spec-type','ngram-mod','--jinja','--reasoning-format','deepseek'],{windowsHide:true});
   p.stderr.on('data',d=>log=(log+d).slice(-1500));p.stdout.resume();
   p.on('error',e=>{log=e.message;dead=true});p.on('exit',()=>dead=true);
+  const until=Date.now()+600000;
   while(!dead){
-    try{if((await fetch(`http://127.0.0.1:${port}/health`)).ok)return{vision:!!proj}}catch{}
+    if(Date.now()>until){p.kill();throw new Error('the model took too long to load')}
+    try{if((await fetch(`http://127.0.0.1:${port}/health`)).ok){
+      const m=(await(await fetch(`http://127.0.0.1:${port}/props`,{headers:{Authorization:'Bearer '+key}})).json()).modalities||{};
+      return{vision:!!m.vision,audio:!!m.audio};
+    }}catch{}
     await new Promise(r=>setTimeout(r,200));
   }
   throw new Error(log.trim().split('\n').slice(-3).join(' ')||'engine stopped');
-});
+}
 
 const text=h=>h.replace(/<(script|style|noscript|nav|header|footer)\b[\s\S]*?<\/\1>/gi,' ').replace(/<[^>]+>/g,' ').replace(/&nbsp;/g,' ').replace(/&quot;/g,'"').replace(/&#x27;|&#39;/g,"'").replace(/&amp;/g,'&').replace(/\s+/g,' ').trim();
+const dec=s=>{try{return decodeURIComponent(s)}catch{return s}};
 const local=u=>/^(localhost|127\.|10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.|0\.|\[)/.test(new URL(u).hostname);
 ipcMain.on('cancel',()=>web?.abort());
 ipcMain.handle('web',async(e,q,onion)=>{
@@ -35,6 +57,7 @@ ipcMain.handle('web',async(e,q,onion)=>{
     if(local(u))throw new Error('blocked address');
     e.sender.send('site',u);
     const r=await ses.fetch(u,{signal:AbortSignal.any([stop,AbortSignal.timeout(onion?45000:12000)]),headers:{'User-Agent':'Mozilla/5.0 (Windows NT 10.0; rv:140.0) Gecko/20100101 Firefox/140.0'}});
+    if(r.url&&local(r.url))throw new Error('blocked address');
     if(!r.ok||!/text|html|json/.test(r.headers.get('content-type')||''))throw new Error('unreadable page '+r.status);
     return (await r.text()).slice(0,800000);
   };
@@ -45,10 +68,10 @@ ipcMain.handle('web',async(e,q,onion)=>{
       const home=await get('https://ahmia.fi/');
       const hidden=[...home.matchAll(/<input[^>]*type="hidden"[^>]*>/g)].map(m=>[m[0].match(/name="([^"]*)"/)?.[1],m[0].match(/value="([^"]*)"/)?.[1]||'']).filter(x=>x[0]);
       const h=await get('https://ahmia.fi/search/?'+new URLSearchParams([['q',q.slice(0,200)],...hidden]));
-      links=[...h.matchAll(/redirect_url=([^"&]+)/g)].map(m=>decodeURIComponent(m[1]));
+      links=[...h.matchAll(/redirect_url=([^"&]+)/g)].map(m=>dec(m[1]));
     }else{
       const h=await get('https://html.duckduckgo.com/html/?q='+encodeURIComponent(q.slice(0,300)));
-      links=[...h.matchAll(/class="result__a"[^>]*href="[^"]*uddg=([^"&]+)/g)].map(m=>decodeURIComponent(m[1]));
+      links=[...h.matchAll(/class="result__a"[^>]*href="[^"]*uddg=([^"&]+)/g)].map(m=>dec(m[1]));
     }
   }
   const pages=await Promise.allSettled([...new Set(links)].slice(0,5).map(async url=>{
@@ -62,7 +85,7 @@ app.whenReady().then(()=>{
   const html=fs.readFileSync(path.join(__dirname,'dist','index.html'));
   protocol.handle('app',async r=>{
     const u=new URL(r.url);
-    if(u.pathname.startsWith('/v1/'))return fetch(`http://127.0.0.1:${port}${u.pathname}`,{method:r.method,headers:{'Content-Type':'application/json',Authorization:'Bearer '+key},body:await r.text(),signal:r.signal});
+    if(u.pathname.startsWith('/v1/'))return fetch(`http://127.0.0.1:${port}${u.pathname}`,{method:r.method,headers:{'Content-Type':'application/json',Authorization:'Bearer '+key},body:await r.text(),signal:AbortSignal.any([r.signal,gen.signal])});
     return new Response(html,{headers:{'Content-Type':'text/html; charset=utf-8'}});
   });
   Menu.setApplicationMenu(null);
@@ -70,12 +93,14 @@ app.whenReady().then(()=>{
   win.webContents.setWindowOpenHandler(({url})=>{if(url.startsWith('https://'))shell.openExternal(url);return{action:'deny'}});
   win.webContents.on('will-navigate',e=>e.preventDefault());
   win.loadURL('app://chat/');
-  app.on('second-instance',()=>{win.show();win.focus()});
+  app.on('second-instance',()=>{if(win.isDestroyed())return;if(win.isMinimized())win.restore();win.show();win.focus()});
   agent.setup(win,async(messages,schema,signal)=>{
     if(!server)throw new Error('open GGUF Chat and load a model first');
-    const r=await fetch(`http://127.0.0.1:${port}/v1/chat/completions`,{method:'POST',signal,headers:{'Content-Type':'application/json',Authorization:'Bearer '+key},body:JSON.stringify({messages,temperature:0,max_tokens:400,cache_prompt:true,chat_template_kwargs:{enable_thinking:false},response_format:{type:'json_object',schema}})});
+    const r=await fetch(`http://127.0.0.1:${port}/v1/chat/completions`,{method:'POST',signal:AbortSignal.any([signal,AbortSignal.timeout(120000)]),headers:{'Content-Type':'application/json',Authorization:'Bearer '+key},body:JSON.stringify({messages,temperature:0,max_tokens:1200,cache_prompt:true,chat_template_kwargs:{enable_thinking:false},response_format:{type:'json_object',schema}})}).catch(e=>{throw e.message==='fetch failed'?new Error('the model stopped, load it again'):e});
     if(!r.ok)throw new Error((await r.text()).slice(0,150));
-    return JSON.parse((await r.json()).choices[0].message.content);
+    const out=(await r.json()).choices[0].message.content||'',json=out.replace(/<think>[\s\S]*?<\/think>/g,'').match(/\{[\s\S]*\}/);
+    if(!json)throw new Error('the model did not answer with an action, try an instruct model');
+    return JSON.parse(json[0]);
   });
 });
 app.on('will-quit',unload);

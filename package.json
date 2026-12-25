@@ -21,6 +21,7 @@
    "agent.js",
    "desk.ps1",
    "bar.html",
+   "overlay.html",
    "dist/**"
   ],
   "win": {
