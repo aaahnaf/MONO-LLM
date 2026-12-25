@@ -163,3 +163,11 @@ list();
 $('menu').onclick=e=>{e.stopPropagation();$('side').classList.toggle('open')};
 addEventListener('click',e=>{if(e.target.isConnected&&!$('side').contains(e.target))$('side').classList.remove('open')});
 addEventListener('keydown',e=>{if(e.key==='Escape'){stop?.abort();$('side').classList.remove('open');$('panel').classList.remove('open')}});
+async function desktop(want){
+  const on=await window.native.desktop(want);
+  $('desk').setAttribute('aria-pressed',on);localStorage.setItem('desk',on?'1':'');
+  if(want)status(on?'Desktop control on: press / in any app. While on, / is reserved for it.':'Desktop control needs Windows and a free / key',true);
+  else status('Desktop control off');
+}
+$('desk').onclick=()=>desktop($('desk').getAttribute('aria-pressed')!=='true');
+if(localStorage.getItem('desk'))desktop(true);

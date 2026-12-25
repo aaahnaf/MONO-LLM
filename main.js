@@ -1,5 +1,6 @@
 const {app,BrowserWindow,Menu,protocol,shell,ipcMain,session}=require('electron');
-const fs=require('fs'),path=require('path'),net=require('net'),crypto=require('crypto'),{spawn}=require('child_process');
+const fs=require('fs'),path=require('path'),net=require('net'),crypto=require('crypto'),{spawn}=require('child_process'),agent=require('./agent');
+if(!app.requestSingleInstanceLock())app.quit();
 protocol.registerSchemesAsPrivileged([{scheme:'app',privileges:{standard:true,secure:true,supportFetchAPI:true,stream:true}}]);
 let server,port,web;
 const key=crypto.randomBytes(24).toString('hex');
@@ -69,6 +70,13 @@ app.whenReady().then(()=>{
   win.webContents.setWindowOpenHandler(({url})=>{if(url.startsWith('https://'))shell.openExternal(url);return{action:'deny'}});
   win.webContents.on('will-navigate',e=>e.preventDefault());
   win.loadURL('app://chat/');
+  app.on('second-instance',()=>{win.show();win.focus()});
+  agent.setup(win,async(messages,schema,signal)=>{
+    if(!server)throw new Error('open GGUF Chat and load a model first');
+    const r=await fetch(`http://127.0.0.1:${port}/v1/chat/completions`,{method:'POST',signal,headers:{'Content-Type':'application/json',Authorization:'Bearer '+key},body:JSON.stringify({messages,temperature:0,max_tokens:400,cache_prompt:true,chat_template_kwargs:{enable_thinking:false},response_format:{type:'json_object',schema}})});
+    if(!r.ok)throw new Error((await r.text()).slice(0,150));
+    return JSON.parse((await r.json()).choices[0].message.content);
+  });
 });
 app.on('will-quit',unload);
 app.on('window-all-closed',()=>app.quit());

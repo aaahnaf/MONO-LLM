@@ -18,6 +18,9 @@
   "files": [
    "main.js",
    "preload.js",
+   "agent.js",
+   "desk.ps1",
+   "bar.html",
    "dist/**"
   ],
   "win": {

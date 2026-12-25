@@ -11,3 +11,6 @@ Run `GGUF-Chat-Setup.exe`. It is not code-signed: choose **More info > Run anywa
 
 ## Build
 Push to GitHub and run the **Build Windows exe** action.
+
+## Desktop control (Windows)
+Click the monitor icon, load a model, then press **/** in any app and type a task. **Esc** stops it. Turn the icon off to get the / key back. Adapted from the ideas in Freefall (MIT).

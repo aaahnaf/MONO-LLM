@@ -1,0 +1,13 @@
+<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none';script-src 'unsafe-inline';style-src 'unsafe-inline'">
+<style>body{margin:0;padding:14px;background:#111;color:#eee;font:14px system-ui}input{box-sizing:border-box;width:100%;padding:10px;background:#1d1d1d;color:#eee;border:1px solid #444;border-radius:8px;font:15px system-ui;outline:0}p{margin:8px 2px}</style>
+<input id="q" autocomplete="off"><p id="s"></p>
+<script>
+let mode='input';
+desk.onStatus(({text,mode:m})=>{mode=m;s.textContent=m==='confirm'?text+'  Type y then Enter, or Esc':m==='input'?'Enter runs it, Esc closes':text;q.hidden=m==='busy'||m==='end';q.placeholder=m==='confirm'?'y':'What should I do?';if(!q.hidden){q.value='';q.focus()}});
+addEventListener('keydown',e=>{
+  if(e.key==='Escape')return desk.close();
+  if(e.key!=='Enter'||e.isComposing)return;
+  const v=q.value.trim();
+  if(mode==='confirm')desk.answer(v.toLowerCase()==='y');else if(mode==='input'&&v)desk.run(v);
+});
+</script>
