@@ -13,7 +13,7 @@ Run `GGUF-Chat-Setup.exe`. It is not code-signed: choose **More info > Run anywa
 Push to GitHub and run the **Build Windows exe** action.
 
 ## Desktop control (Windows)
-Click the monitor icon, load a model, then press **/** in any app and type a task. **Esc** stops it. Turn the icon off to get the / key back. Adapted from the ideas in Freefall (MIT).
+Click the monitor icon, load a model, then press **/** in any app and type a task. **Esc** stops it. Turn the icon off to get the / key back. If it gets stuck it reads all the text on screen, tries something different, and stops with the reason after two tries. Adapted from the ideas in Freefall (MIT).
 
 ## Models from Hugging Face
 Click the download arrow, search, pick a quant, Download, then Load. Public models only.

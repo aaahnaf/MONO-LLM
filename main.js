@@ -116,7 +116,7 @@ app.whenReady().then(()=>{
   app.on('second-instance',()=>{if(win.isDestroyed())return;if(win.isMinimized())win.restore();win.show();win.focus()});
   agent.setup(win,async(messages,schema,signal,warm,retry)=>{
     if(!server)throw new Error('open GGUF Chat and load a model first');
-    const r=await fetch(`http://127.0.0.1:${port}/v1/chat/completions`,{method:'POST',signal:AbortSignal.any([signal,AbortSignal.timeout(120000)]),headers:{'Content-Type':'application/json',Authorization:'Bearer '+key},body:JSON.stringify({messages,temperature:retry?0.4:0,repeat_penalty:retry?1.15:1.05,max_tokens:warm||1200,cache_prompt:true,chat_template_kwargs:{enable_thinking:false},...(schema&&{response_format:{type:'json_object',schema}})})}).catch(e=>{throw e.message==='fetch failed'?new Error('the model stopped, load it again'):e});
+    const r=await fetch(`http://127.0.0.1:${port}/v1/chat/completions`,{method:'POST',signal:AbortSignal.any([signal,AbortSignal.timeout(120000)]),headers:{'Content-Type':'application/json',Authorization:'Bearer '+key},body:JSON.stringify({messages,temperature:retry?0.2:0,repeat_penalty:retry?1.15:1.05,max_tokens:warm||1200,cache_prompt:true,chat_template_kwargs:{enable_thinking:false},...(schema&&{response_format:{type:'json_object',schema}})})}).catch(e=>{throw e.message==='fetch failed'?new Error('the model stopped, load it again'):e});
     if(!r.ok)throw new Error((await r.text()).slice(0,150));
     if(warm)return;
     const msg=(await r.json()).choices[0].message,out=msg.content||msg.reasoning_content||'',json=out.replace(/<think>[\s\S]*?<\/think>/g,'').match(/\{[\s\S]*\}/);

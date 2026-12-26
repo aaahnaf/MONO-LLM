@@ -27,26 +27,77 @@ function Guard{
  $p=[uint32]0;[void][W.U]::GetWindowThreadProcessId([W.U]::GetForegroundWindow(),[ref]$p)
  if((Get-Process -Id $p).ProcessName -match '^(cmd|powershell|pwsh|WindowsTerminal|regedit|wsl|mintty)$'){throw 'I do not control terminals or the registry'}
 }
+# what a box already holds; $null when the app does not say
+function Val($e,$type,$max){
+ $order=[Windows.Automation.ValuePattern]::Pattern,[Windows.Automation.TextPattern]::Pattern
+ # a web page gives its address as the "value", so read a document's text first
+ if($type -eq 'Document'){$order=$order[1],$order[0]}
+ foreach($pattern in $order){
+  try{
+   $p=$null
+   if($e.TryGetCurrentPattern($pattern,[ref]$p)){
+    if($pattern -eq [Windows.Automation.TextPattern]::Pattern){$t="$($p.DocumentRange.GetText($max))"}else{$t="$($p.Current.Value)"}
+    return ($t -replace '\s+',' ').Trim()
+   }
+  }catch{}
+ }
+}
+# every word in the window, for when the model is stuck
+function Read($h){
+ $w=$AE::FromHandle($h)
+ $vis=New-Object Windows.Automation.PropertyCondition($AE::IsOffscreenProperty,$false)
+ $c=New-Object Windows.Automation.CacheRequest
+ foreach($pr in $AE::NameProperty,$AE::ControlTypeProperty,$AE::IsPasswordProperty){$c.Add($pr)}
+ $scope=$c.Activate()
+ try{$all=$w.FindAll('Descendants',$vis)}finally{$scope.Dispose()}
+ $known=New-Object 'System.Collections.Generic.HashSet[string]'
+ $out=New-Object Text.StringBuilder
+ foreach($e in $all){
+  try{
+   $i=$e.Cached;if($i.IsPassword){continue}
+   $type=$i.ControlType.ProgrammaticName -replace 'ControlType\.',''
+   $t="$($i.Name)"
+   if($type -eq 'Edit' -or $type -eq 'Document'){$t="$t $(Val $e $type 1500)"}
+   $t=($t -replace '\s+',' ').Trim()
+   if($t -and $known.Add($t)){[void]$out.AppendLine($t)}
+  }catch{}
+  if($out.Length -ge 4000){break}
+ }
+ @{text=$out.ToString()}
+}
 function See($h){
  $w=$AE::FromHandle($h)
- $types='Button','SplitButton','Edit','Document','ListItem','MenuItem','TabItem','Hyperlink','CheckBox','RadioButton','ComboBox','TreeItem','DataItem','Slider','Spinner'
+ $types='Button','SplitButton','Edit','Document','ListItem','MenuItem','TabItem','Hyperlink','CheckBox','RadioButton','ComboBox','TreeItem','DataItem','Slider','Spinner','Text'
  $or=[Windows.Automation.OrCondition]::new([Windows.Automation.Condition[]]($types|%{New-Object Windows.Automation.PropertyCondition($AE::ControlTypeProperty,[Windows.Automation.ControlType]::$_)}))
  $vis=New-Object Windows.Automation.PropertyCondition($AE::IsOffscreenProperty,$false)
  $c=New-Object Windows.Automation.CacheRequest
  foreach($pr in $AE::NameProperty,$AE::ControlTypeProperty,$AE::BoundingRectangleProperty,$AE::IsPasswordProperty,$AE::IsEnabledProperty){$c.Add($pr)}
  $scope=$c.Activate()
  try{$all=$w.FindAll('Descendants',(New-Object Windows.Automation.AndCondition($or,$vis)))}finally{$scope.Dispose()}
- $named=@();$other=@()
+ $named=@();$other=@();$words=New-Object Text.StringBuilder
  foreach($e in $all){
   $i=$e.Cached;$r=$i.BoundingRectangle
   if($r.IsEmpty -or $r.Width -lt 3 -or $i.IsPassword -or -not $i.IsEnabled){continue}
   $n="$($i.Name)" -replace '\s+',' ';if($n.Length -gt 120){$n=$n.Substring(0,120)}
+  # plain text is not something to click, but it shows whether an action did anything
+  if($i.ControlType -eq [Windows.Automation.ControlType]::Text){if($words.Length -lt 1500){[void]$words.Append("$n|")};continue}
   $o=@{type=($i.ControlType.ProgrammaticName -replace 'ControlType\.','');name=$n;x=[int]($r.X+$r.Width/2);y=[int]($r.Y+$r.Height/2)}
+  if($o.type -match '^(Edit|Document|ComboBox)$'){
+   $v=Val $e $o.type 4000
+   # keep the start and the end of long text
+   if($null -ne $v){if($v.Length -gt 300){$v=$v.Substring(0,140)+' ... '+$v.Substring($v.Length-140)};$o.value=$v}
+  }elseif($o.type -match '^(CheckBox|RadioButton|TabItem)$'){
+   try{
+    $p=$null
+    if($e.TryGetCurrentPattern([Windows.Automation.TogglePattern]::Pattern,[ref]$p)){$o.state="$($p.Current.ToggleState)".ToLower()}
+    elseif($e.TryGetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern,[ref]$p)){if($p.Current.IsSelected){$o.state='selected'}}
+   }catch{}
+  }
   if($n -or $o.type -match 'Edit|Document|Combo'){$named+=$o}else{$other+=$o}
   if($named.Count -ge 90){break}
  }
  $f='';try{$f="$($AE::FocusedElement.Current.Name)"}catch{}
- @{hwnd="$h";title="$($w.Current.Name)";focused=$f;items=@(@($named)+@($other|Select-Object -First 10))}
+ @{hwnd="$h";title="$($w.Current.Name)";focused=$f;words=$words.ToString();items=@(@($named)+@($other|Select-Object -First 10))}
 }
 function Run($a){
  if($a.hwnd -and $a.op -ne 'see'){if(-not (Front ([IntPtr][long]$a.hwnd))){return @{stale=$true}}}
@@ -56,6 +107,7 @@ function Run($a){
    for($n=0;$n -lt 20 -and $f -eq [IntPtr]::Zero;$n++){Start-Sleep -m 100;$f=[W.U]::GetForegroundWindow()}
    if($f -eq [IntPtr]::Zero){throw 'no window is active'}
    return See $f}
+  'read'{return Read ([W.U]::GetForegroundWindow())}
   'click'{[void][W.U]::SetCursorPos($a.x,$a.y);Start-Sleep -m 60;[W.U]::mouse_event(2,0,0,0,0);[W.U]::mouse_event(4,0,0,0,0);if($a.double){Start-Sleep -m 80;[W.U]::mouse_event(2,0,0,0,0);[W.U]::mouse_event(4,0,0,0,0)}}
   'scroll'{[void][W.U]::SetCursorPos($a.x,$a.y);[W.U]::mouse_event(0x800,0,0,$a.d,0)}
   'type'{
