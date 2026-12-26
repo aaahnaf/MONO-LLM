@@ -25,7 +25,7 @@ function start(){
 function ps(args){
   if(!shell||shell.exitCode!==null||shell.killed)start();
   return new Promise((res,rej)=>{
-    const id=++seq,p=shell,done=f=>v=>{clearTimeout(t);f(v)},t=setTimeout(()=>{waiting.delete(id);p.kill();if(shell===p)shell=null;rej(new Error('Windows took too long to answer'))},25000);
+    const id=++seq,p=shell,done=f=>v=>{clearTimeout(t);f(v)},t=setTimeout(()=>{waiting.delete(id);p.kill();if(shell===p)shell=null;rej(new Error('Windows took too long to answer'))},25000+40*(args.text?.length||0));
     waiting.set(id,{p,res:done(res),rej:done(rej)});
     shell.stdin.write(Buffer.from(JSON.stringify({...args,id})).toString('base64')+'\n');
   });
@@ -52,7 +52,7 @@ async function prepare(){
   if(!on)return;
   const id=++prep;ready=false;state('Preparing desktop mode… the model is reading its guide');
   try{
-    await ask([{role:'system',content:system()},{role:'user',content:'Reply OK.'}],null,new AbortController().signal,1);
+    await ask([{role:'system',content:core()},{role:'user',content:'Reply OK.'}],null,new AbortController().signal,1);
     if(id===prep&&on){ready=true;state('Desktop control ready: press / in any app')}
   }catch(e){if(id===prep&&on)state(/load a model/.test(e.message)?'Load a model to finish preparing desktop mode':'Desktop mode could not prepare: '+e.message)}
 }
@@ -88,11 +88,58 @@ async function confirm(text){
 }
 // "open spotify then search X" becomes two steps, so finishing the first is not the end
 function split(goal){
-  const out=[];
-  for(const p of goal.split(/\s*[,;]?\s*\b(?:and then|then|and(?=\s+(?:like|subscribe|watch|search|play|open|type|click|write|go|press)\b))\s+/i).filter(Boolean)){
-    if(/^(type|write)\b/i.test(out.at(-1)||''))out[out.length-1]+=' then '+p;else out.push(p);
+  const out=[],parts=goal.split(/(\s*[,;]?\s*\b(?:and then|then|and(?=\s+(?:like|subscribe|watch|search|play|open|type|click|write|go|press|save|send|select|copy|paste)\b))\s+)/i);
+  for(let i=0;i<parts.length;i+=2){
+    const p=parts[i];if(!p)continue;
+    if(/^(type|write)\b/i.test(out.at(-1)||'')&&!/^(save|send|select all|press \w+)( it| the (file|message))?[.!]?$/i.test(p)&&!(/then/i.test(parts[i-1])&&instant(p)))out[out.length-1]+=parts[i-1]+p;else out.push(p);
   }
   return out;
+}
+// from Freefall's instant commands (MIT): everyday actions are plain key presses, no model needed
+const INSTANT=[
+  ['volume up|louder|turn up (?:the )?volume|turn (?:the )?volume up',{keys:[175],times:5}],
+  ['volume down|quieter|turn down (?:the )?volume|turn (?:the )?volume down',{keys:[174],times:5}],
+  ['(?:un)?mute(?: (?:the )?(?:sound|volume|audio))?',{keys:[173]}],
+  ['pause(?: (?:the )?(?:music|song|video))?|resume (?:the )?(?:music|song|video)|play ?/ ?pause',{keys:[179]}],
+  ['next (?:track|song)',{keys:[176]}],['previous (?:track|song)',{keys:[177]}],
+  ['maximi[sz]e(?: (?:this |the )?window| it)?',{show:3}],['minimi[sz]e(?: (?:this |the )?window| it)?',{show:6}],
+  ['snap(?: (?:the )?window)? left',{keys:[91,37]}],['snap(?: (?:the )?window)? right',{keys:[91,39]}],
+  ['(?:toggle |enter |exit )?full ?screen',{keys:[122]}],
+  ['switch (?:window|app)s?|next window|alt ?\\+? ?tab',{keys:[18,9]}],
+  ['show (?:the )?desktop|minimi[sz]e (?:all|everything)(?: windows)?',{keys:[91,68]}],
+  ['(?:take (?:a )?)?screenshot',{keys:[91,16,83]}],
+  ['next tab',{keys:[17,9]}],['previous tab',{keys:[17,16,9]}],
+  ['close (?:this |the )?tab',{keys:[17,87]}],['reopen (?:the )?(?:closed )?tab',{keys:[17,16,84]}],
+  ['close (?:this |the )?window',{keys:[18,115]}],
+  ['zoom in',{keys:[17,187]}],['zoom out',{keys:[17,189]}],['reset zoom',{keys:[17,48]}],
+  ['select all',{keys:[17,65]}],['copy(?: (?:that|this|it|the selection))?',{keys:[17,67]}],['paste(?: (?:that|it|here))?',{keys:[17,86]}],
+  ['cut (?:that|this|it|the selection)',{keys:[17,88]}],['undo(?: (?:that|it))?',{keys:[17,90]}],['redo(?: (?:that|it))?',{keys:[17,89]}],
+  ['(?:go )?back',{keys:[18,37],browser:true}],['go forward',{keys:[18,39],browser:true}],
+  ['(?:reload|refresh)(?: (?:the |this )?page)?',{keys:[116],browser:true}],['find on (?:this |the )?page',{keys:[17,70],browser:true}],
+  ['scroll down(?: a (?:bit|little))?|page down',{keys:[34]}],['scroll up(?: a (?:bit|little))?|page up',{keys:[33]}],
+].map(([p,c])=>[new RegExp('^(?:please )?(?:'+p+')(?: please)?[.!]?$','i'),{times:1,...c}]);
+const instant=step=>INSTANT.find(([re])=>re.test(step.trim()))?.[1]||null;
+// commands that are already clear go straight to work, without asking the model to rewrite them
+const KNOWN=/^(open|launch|start) (notepad|calculator|paint|spotify|chrome|google chrome|firefox|edge|microsoft edge|brave|settings|file explorer|word|excel|discord|telegram|whatsapp|vlc|camera|photos|youtube)$/i;
+// "type X" is literal only when X cannot be read as another command or as a place to type it
+const MORE=/\bthen\b|\band (like|subscribe|watch|search|play|open|type|click|write|go|press|save|send|select|copy|paste)\b/i;
+const ELSEWHERE=/\s(in|into|on)\s+(the |my )?(notepad|word|excel|chrome|firefox|edge|browser|discord|telegram|whatsapp|(\w+ )?(box|field|bar))[.!]?$/i;
+const literal=p=>/^(type|write) (?!(to|in|into|a|an|me|some) )/i.test(p)&&!COMPOSE.test(p)&&!MORE.test(p)&&!ELSEWHERE.test(p);
+const clear=p=>!!instant(p)||KNOWN.test(p)||literal(p)||(/^(search|look up|click|play|press|save|like|follow|subscribe)\b/i.test(p)&&!/[,;]|\s(search|play|type|write|click|open|press|save|send)\b/i.test(p));
+// a planned step must use the person's own words (typos allowed), not ones copied from the examples
+const grams=w=>new Set([...w].slice(1).map((c,i)=>w[i]+c));
+const alike=(a,b)=>{const x=grams(a),y=grams(b);let n=0;for(const g of x)if(y.has(g))n++;return 2*n/(x.size+y.size)>=.5};
+const SAMPLE=/^(tyler|creator|glitter|late|hugging|face|dhaka|weather|bluetooth|cats|dogs)$/;
+function grounded(plan,goal){
+  const g=norm(goal).split(' ');
+  return !norm(plan.join(' ')).split(' ').some(x=>SAMPLE.test(x)&&!g.some(y=>y.includes(x)||alike(x,y)));
+}
+// "hello hello" becomes "hello" unless the request itself says it that way
+const dedupe=(t,goal)=>MANY.test(goal)?t:t.replace(/(?<!\S)(\S+(?:[ \t]+\S+){0,5}?)(?:[ \t]+\1)+(?!\S)/giu,(m,a)=>norm(goal).includes(norm(m))?m:a);
+// a short list is easier for a small model: keep text boxes and names that match the step
+function shortlist(items,step,n){
+  const want=norm(step).split(' ').filter(w=>w.length>2),rank=e=>(/Edit|ComboBox|Document/.test(e.type)?2:0)+3*want.filter(w=>norm(e.name).includes(w)).length;
+  return items.map((e,i)=>[e,i]).sort((a,b)=>rank(b[0])-rank(a[0])||a[1]-b[1]).slice(0,n).sort((a,b)=>a[1]-b[1]).map(x=>x[0]);
 }
 // well known websites, so "go to hugging face" never depends on the model
 const SITES={huggingface:'huggingface.co',youtube:'youtube.com',google:'google.com',gmail:'mail.google.com',googledrive:'drive.google.com',github:'github.com',facebook:'facebook.com',messenger:'messenger.com',instagram:'instagram.com',whatsapp:'web.whatsapp.com',telegram:'web.telegram.org',twitter:'x.com',reddit:'reddit.com',linkedin:'linkedin.com',tiktok:'tiktok.com',discord:'discord.com/app',wikipedia:'wikipedia.org',chatgpt:'chatgpt.com',claude:'claude.ai',gemini:'gemini.google.com',amazon:'amazon.com',netflix:'netflix.com',spotify:'open.spotify.com',stackoverflow:'stackoverflow.com'};
@@ -105,7 +152,8 @@ function route(step){
   const m=step.trim().match(/^(open|launch|start|go ?to|visit)\s+(?:the )?([\w+ .-]{2,40}?)(?: (?:app|website|web site|site|page))?[.!]?$/i);
   if(!m)return null;
   const where=m[2],direct=/^(go|visit)/i.test(m[1])||/\b(website|web site|site|page)[.!]?$/i.test(step.trim());
-  if(where.split(' ').length>3||/ (and|in|on|for|file|folder) /i.test(' '+where+' '))return null;
+  if(/\bnew (tab|window|document)\b/i.test(where))return null;
+  if(where.split(' ').length>3||(!/^file explorer$/i.test(where)&&/ (and|in|on|for|file|folder) /i.test(' '+where+' ')))return null;
   // "go to Bluetooth" means a place inside the app that is open, unless it is a website
   if(direct&&!site(where))return null;
   return{where,text:where,direct};
@@ -146,7 +194,7 @@ go to hugging face -> {"steps":["open Hugging Face"]}
 open settings bluetooth -> {"steps":["open Settings","click Bluetooth"]}
 chrome weather in dhaka -> {"steps":["open Chrome","search for weather in Dhaka"]}
 search for cats and dogs -> {"steps":["search for cats and dogs"]}`;
-const PLANNED={type:'object',properties:{steps:{type:'array',minItems:1,maxItems:8,items:{type:'string',minLength:3,maxLength:1000}}},required:['steps']};
+const planned=goal=>({type:'object',properties:{steps:{type:'array',minItems:1,maxItems:8,items:{type:'string',minLength:3,maxLength:Math.min(1000,goal.length+30)}}},required:['steps']});
 // match what the step names against what is on screen, in any app
 const norm=t=>String(t).toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu,' ').trim();
 // the same word or phrase over and over is a model stuck in a loop
@@ -180,19 +228,38 @@ const sigOf=(s,focus)=>JSON.stringify([s.title,focus?s.focused:'',s.words,[].con
 const line=(e,i)=>`${i} ${e.type} ${JSON.stringify(e.name.slice(0,60))}`+(e.value==null?'':e.value?` contains ${JSON.stringify(e.value.slice(0,300))}`:' is empty')+(e.state?` [${e.state}]`:'');
 const CHECK={type:'object',properties:{seeing:{type:'string',maxLength:300},step_done:{type:'boolean'},possible:{type:'boolean'},next:{type:'string',maxLength:200}},required:['seeing','step_done','possible','next']};
 const CLICKABLE=/Button|Hyperlink|ListItem|MenuItem|TabItem|TreeItem|DataItem|CheckBox|RadioButton/;
-function pick(step,items,mem){
+function pick(step,items,mem,focused){
   const find=(f,type=CLICKABLE)=>items.findIndex(e=>type.test(e.type)&&f(norm(e.name)));
-  let m=step.match(/^(?:search(?: for)?|look up)\s+(.+)$/i),i;
+  if(/^((open|make|create) )?(a )?new (tab|window|document)[.!]?$/i.test(step))return{key:/tab/i.test(step)?'ctrl+t':'ctrl+n',final:true,sure:true};
+  const address=items.findIndex(e=>/Edit|ComboBox/.test(e.type)&&/address (and search )?bar|address and search|enter address/i.test(e.name));
+  if(/^save( it| the file)?[.!]?$/i.test(step)){
+    if(mem.clicked)return null;
+    // a web page saves with its own button, Ctrl+S would save the page itself
+    const b=address>=0?items.findIndex(e=>/Button/.test(e.type)&&norm(e.name)==='save'):-1;
+    return b>=0?{i:b,final:true}:{key:'ctrl+s',sure:true};
+  }
+  // plain "type X": the words are entered exactly as asked
+  let m=step.match(/^(?:type|write)\s+(.+)$/i),i;
+  if(m&&literal(step)){
+    const boxes=items.map((e,n)=>/Edit|ComboBox|Document/.test(e.type)?n:-1).filter(n=>n>=0);
+    i=items.findIndex(e=>/Edit|ComboBox/.test(e.type)&&e.name===focused);
+    if(i<0&&boxes.length===1)i=boxes[0];
+    return i>=0?{i,type:m[1].replace(/^["“](.*)["”]$/,'$1'),final:true}:null;
+  }
+  m=step.match(/^(?:search(?: for)?|look up)\s+(.+)$/i);
   if(m){
     if(mem.typed)return{key:'enter',final:true,sure:mem.safe};
     i=find(n=>/search|find/.test(n)&&!/address/.test(n),/Edit|ComboBox/);
-    if(i>=0)return{i,type:m[1]};
-    return !mem.clicked&&(i=find(n=>/^search\b/.test(n)))>=0?{i}:null;
+    if(i>=0)return{i,type:m[1],replace:true};
+    if(mem.clicked)return null;
+    // not the browser's own "Search tabs" button; with no box on the page, use the address bar
+    if((i=find(n=>/^search\b/.test(n)&&!/tab|history|bookmark|extension/.test(n)))>=0)return{i};
+    return address>=0?{i:address,type:m[1],replace:true}:null;
   }
   m=step.match(/^(click|press|select|choose|play|like|follow|subscribe|save|pause)\b\s*(?:on )?(.*)$/i);
   if(!m)return null;
   const verb=m[1].toLowerCase(),play=verb==='play';
-  const spoken=m[2].trim().toLowerCase(),named=Object.hasOwn(ALIAS,spoken)?ALIAS[spoken]:spoken;
+  const spoken=m[2].trim().toLowerCase().replace(/^the /,'').replace(/ (key|button)$/,''),named=Object.hasOwn(ALIAS,spoken)?ALIAS[spoken]:spoken;
   if(verb==='press'&&Object.hasOwn(KEYS,named))return{key:named,final:true,sure:true};
   const t=norm(m[2]).replace(/\b(the|a|an|this|that|button|song|video|track|first|it|one)\b/g,'').replace(/\s+/g,' ').trim();
   if(!t){
@@ -215,7 +282,7 @@ const WRITES=/\b(type|write|search|find|send|message|reply|comment|enter|fill|lo
 function schema(n,step,ban,keys,long=1500){
   const s=(a,item,text)=>({type:'object',properties:{action:{const:a},item,text},required:['action','item','text']});
   const no={const:-1},str=max=>({type:'string',minLength:1,maxLength:max}),num={type:'integer',minimum:0,maximum:n-1};
-  const all=[['open',no,str(200)],...(WRITES.test(step)?[['type',n?{anyOf:[no,num]}:no,str(long)]]:[]),['wait',no,{const:''}],...(keys.length?[['key',no,{enum:keys}]]:[]),['scroll',no,{enum:['up','down']}],['done',no,{type:'string',maxLength:200}],['fail',no,{type:'string',maxLength:200}],...(n?[['click',num,{const:''}]]:[])];
+  const all=[...(/^(click|type|write|press|save|send|like|follow|subscribe|select|scroll|pause)\b/i.test(step)?[]:[['open',no,str(120)]]),...(WRITES.test(step)?[['type',n?{anyOf:[no,num]}:no,str(long)]]:[]),['wait',no,{const:''}],...(keys.length?[['key',no,{enum:keys}]]:[]),['scroll',no,{enum:['up','down']}],['done',no,{type:'string',maxLength:200}],['fail',no,{type:'string',maxLength:200}],...(n?[['click',num,{const:''}]]:[])];
   return{anyOf:all.filter(x=>!ban.has(x[0])).map(x=>s(...x))};
 }
 const ALIAS={return:'enter',escape:'esc',del:'delete'};
@@ -243,7 +310,7 @@ async function task(goal){
   let k=0,acted=0,early=0,stale=0,strikes=0,noEffect=0,opens=0,notes='',saw='';
   const tally=new Map(),off=new Set(),dead=new Set(),wrote=new Set(),boxes=new Set();
   const next=()=>{k++;acted=early=stale=strikes=noEffect=opens=waits=fails=0;notes=saw='';for(const x of[tally,off,dead,wrote,boxes])x.clear();mem={}};
-  const guide=()=>max>50?system():max>25?core():SYSTEM;
+  const guide=()=>max>25?core():SYSTEM;
   // stuck: never guess. Read every word on the screen, think, then try one different thing.
   // true means the task is over
   const rethink=async(why,s)=>{
@@ -302,10 +369,18 @@ async function task(goal){
     }
     show('Understanding… (Esc stops)');
     const plain=route(goal);
-    if(!plain||!site(plain.where))try{const r=await ask([{role:'system',content:PLAN},{role:'user',content:goal}],PLANNED,me.signal);if(r.steps?.length)steps=tidy(r.steps.map(String),goal)}catch(e){if(/load a model/.test(e.message))throw e}
+    if((!plain||!site(plain.where))&&!steps.every(clear))try{const r=await ask([{role:'system',content:PLAN},{role:'user',content:goal}],planned(goal),me.signal);const plan=[].concat(r.steps||[]).map(x=>dedupe(String(x),goal));if(plan.length&&grounded(plan,goal))steps=tidy(plan,goal)}catch(e){if(/load a model/.test(e.message))throw e}
     if(!steps.length)steps=[goal];
     for(let step=0;step<40&&!stop();step++){
       try{
+        const now=!tried.has(k)&&instant(steps[k]);
+        if(now){
+          show(steps[k]+'…');
+          const r=await act({op:'chord',...now,hwnd});
+          if(stop())return;
+          if(r.stale){end='I could not bring that window to the front, so nothing more was done.';break}
+          if(!r.skip){done.push('completed: '+steps[k]);next();if(k>=steps.length){end='Done';break}await sleep(500);continue}
+        }
         const d=!tried.has(k)&&route(steps[k]);tried.add(k);
         if(d){
           show('Opening '+d.where+'…');
@@ -327,23 +402,24 @@ async function task(goal){
         const full=[].concat(s.items||[]);
         const scr=JSON.stringify([s.title,s.focused]),id=e=>s.title+'|'+e.name.replace(/\d+/g,'')+'|'+e.x+','+e.y;
         // no closing unless asked, and nothing that already did nothing
-        const items=full.filter(e=>(closing||!/^(close|minimi[sz]e)\b/i.test(e.name))&&!spent(id(e))&&!dead.has(same(e))).slice(0,max);
+        const items=shortlist(full.filter(e=>(closing||!/^(close|minimi[sz]e)\b/i.test(e.name))&&!spent(id(e))&&!dead.has(same(e))),steps[k],Math.min(max,60));
         const keys=Object.keys(KEYS).filter(x=>(closing||x!=='ctrl+w')&&!spent(scr+x)&&!dead.has('key|'+x));
         const view=items.map(line).join('\n');
         show('Thinking…');
-        const p=mem.nopick?null:pick(steps[k],items,mem);
-        const a=p?(p.key?{action:'key',item:-1,text:p.key}:{action:p.type?'type':'click',item:p.i,text:p.type||''}):await ask([{role:'system',content:guide()},{role:'user',content:`Task: ${goal}\nCurrent step ${k+1} of ${steps.length}: ${steps[k]}\nDone so far: ${done.slice(-8).join('; ')||'nothing'}\nWindow: ${JSON.stringify(s.title)}\nFocused: ${JSON.stringify(s.focused)}\nItems:\n${view}${notes}`}],schema(items.length,steps[k],new Set([...off,...(waits>=2?['wait']:[])]),keys,COMPOSE.test(steps[k])?1500:Math.max(200,goal.length+50)),me.signal,0,fails>0||strikes>0);
+        const p=mem.nopick?null:pick(steps[k],items,mem,s.focused);
+        const a=p?(p.key?{action:'key',item:-1,text:p.key}:{action:p.type?'type':'click',item:p.i,text:p.type||''}):await ask([{role:'system',content:guide()},{role:'user',content:`Task: ${goal}\nCurrent step ${k+1} of ${steps.length}: ${steps[k]}\nDone so far: ${done.slice(-8).join('; ')||'nothing'}\nWindow: ${JSON.stringify(s.title)}\nFocused: ${JSON.stringify(s.focused)}\nItems:\n${view}${notes}`}],schema(items.length,steps[k],new Set([...off,...(waits>=2?['wait']:[])]),keys,COMPOSE.test(steps[k])?1500:Math.max(40,goal.length+10)),me.signal,0,fails>0||strikes>0);
         if(stop())return;
         let text=String(a.text||'');
         // a small model sometimes types the instruction itself
         const words=steps[k].replace(/^(type|write|search(?: for)?)\s+/i,'');
         if(a.action==='type'&&norm(text)===norm(steps[k])&&words!==steps[k])text=words;
+        if(!p&&a.action==='type'&&!COMPOSE.test(steps[k]))text=dedupe(text,goal);
         if((a.action==='type'||a.action==='open')&&garbled(text,goal)){
           if(++fails>2){end='Stopped: the model kept repeating words. Try another model.';break}
           done.push('that answer repeated words over and over, answer again and keep it short');hwnd=s.hwnd;continue;
         }
         if(a.action==='done'&&garbled(text,goal))text='';
-        if(a.action==='type'&&/^[^\s/:@=]+(\+[^\s+/:@=]+){2,}$/.test(text))text=text.replace(/\+/g,' ');
+        if(!p&&!goal.includes('+')&&a.action==='type'&&/^[^\s/:@=]+(\+[^\s+/:@=]+){2,}$/.test(text))text=text.replace(/\+/g,' ');
         const item=items[a.item],low=text.trim().toLowerCase(),name=Object.hasOwn(ALIAS,low)?ALIAS[low]:low,key=Object.hasOwn(KEYS,name)?KEYS[name]:null;
         if(a.action==='wait'&&waits++<2){show('Waiting…');await sleep(2000);hwnd=s.hwnd;continue}
         // "done: could not find it" is a failure, and the next step must not start on the wrong screen
@@ -383,7 +459,7 @@ async function task(goal){
         else if(a.action==='type'&&text){cmd={op:'type',text};what=`type "${text.slice(0,60)}"`;if(item&&/Edit|ComboBox|Document/.test(item.type)){at=item;first={op:'click',x:item.x,y:item.y,hwnd:s.hwnd};what+=` into "${item.name||item.type}"`}}
         else if(a.action==='key'&&key&&(p?.key||keys.includes(name))){cmd={op:'key',keys:key};what='press '+name}
         else if(a.action==='scroll'){at=item||items[Math.floor(items.length/2)];if(at){cmd={op:'scroll',x:at.x,y:at.y,d:low==='up'?480:-480};what='scroll '+low}}
-        if(cmd&&(p?.type||(cmd.op==='type'&&first&&/Edit|ComboBox/.test(item.type)&&/^(search|look up)\b/i.test(steps[k]))))cmd.replace=true;
+        if(cmd&&(p?.replace||(cmd.op==='type'&&first&&/Edit|ComboBox/.test(item.type)&&/^(search|look up)\b/i.test(steps[k]))))cmd.replace=true;
         if(cmd&&p?.dbl)cmd.double=true;
         if(!cmd){done.push('invalid reply, use a listed item or key');hwnd=s.hwnd;if(++fails>2){fails=0;if(await rethink('the answers did not match anything on screen',s))break}continue}
         if(cmd.op!=='open')cmd.hwnd=s.hwnd;
@@ -447,7 +523,7 @@ async function task(goal){
             // after typing a search, the next move is Enter, not typing again
             if(searching){mem.typed=true;mem.safe=/search|address|url|find/i.test(at?.name||s.focused)}
             // a plain "type X" step is finished once X is typed
-            else if(/^(type|write)\b/i.test(steps[k])&&!/\bthen\b|\be-?mail\b|\bform\b/i.test(steps[k]))finished=true;
+            else if(/^(type|write)\b/i.test(steps[k])&&!MORE.test(steps[k])&&!/\be-?mail\b|\bform\b/i.test(steps[k]))finished=true;
           }else if(p)mem.clicked=true;
           if(cmd.op==='open'){const want=norm(steps[k].replace(/^(open|launch|start|go to)\s+/i,''));if(want!==norm(steps[k])&&norm(text).includes(want))finished=true}
         }

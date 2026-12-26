@@ -5,6 +5,7 @@
  "author": "GGUF Chat",
  "main": "main.js",
  "scripts": {
+  "test": "node --test test/onion.test.js",
   "build": "node build.js",
   "start": "npm run build && electron .",
   "dist": "npm run build && electron-builder --win --publish never"
@@ -19,13 +20,15 @@
    "main.js",
    "preload.js",
    "agent.js",
+   "onion.js",
    "desk.ps1",
    "SKILL.md",
    "bar.html",
    "overlay.html",
    "dist/**",
    "services.js",
-   "voice.js"
+   "voice.js",
+   "THIRD-PARTY-NOTICES.txt"
   ],
   "win": {
    "target": "nsis"

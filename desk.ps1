@@ -11,6 +11,13 @@ Add-Type -Namespace W -Name U -MemberDefinition @'
 [DllImport("user32.dll")]public static extern bool SetCursorPos(int x,int y);
 [DllImport("user32.dll")]public static extern void mouse_event(uint f,int x,int y,int d,int e);
 [DllImport("user32.dll")]public static extern void keybd_event(byte k,byte s,uint f,int e);
+[StructLayout(LayoutKind.Sequential)]public struct MI{public int x,y;public uint data,flags,time;public IntPtr extra;}
+[StructLayout(LayoutKind.Sequential)]public struct KI{public ushort vk,scan;public uint flags,time;public IntPtr extra;}
+[StructLayout(LayoutKind.Explicit)]public struct U2{[FieldOffset(0)]public MI mi;[FieldOffset(0)]public KI ki;}
+[StructLayout(LayoutKind.Sequential)]public struct INPUT{public uint type;public U2 u;}
+[DllImport("user32.dll")]public static extern uint SendInput(uint n,INPUT[] p,int size);
+// one character (two units for emoji), pressed and released
+public static bool Unit(string s){var a=new INPUT[s.Length*2];for(int i=0;i<a.Length;i++){a[i].type=1;a[i].u.ki.scan=s[i/2];a[i].u.ki.flags=(uint)(i%2==0?4:6);}return SendInput((uint)a.Length,a,Marshal.SizeOf(typeof(INPUT)))==a.Length;}
 '@
 [void][W.U]::SetProcessDpiAwarenessContext([IntPtr](-4))
 $AE=[Windows.Automation.AutomationElement]
@@ -94,7 +101,7 @@ function See($h){
    }catch{}
   }
   if($n -or $o.type -match 'Edit|Document|Combo'){$named+=$o}else{$other+=$o}
-  if($named.Count -ge 90){break}
+  if($named.Count -ge 160){break}
  }
  $f='';try{$f="$($AE::FocusedElement.Current.Name)"}catch{}
  @{hwnd="$h";title="$($w.Current.Name)";focused=$f;words=$words.ToString();items=@(@($named)+@($other|Select-Object -First 10))}
@@ -113,10 +120,27 @@ function Run($a){
   'type'{
    Guard;if($AE::FocusedElement.Current.IsPassword){throw 'will not type into a password box'}
    if($a.replace){[Windows.Forms.SendKeys]::SendWait('^a')}
-   $lines=$a.text -split "`r?`n"
-   for($k=0;$k -lt $lines.Count;$k++){
-    if($k){[Windows.Forms.SendKeys]::SendWait('+{ENTER}')}
-    if($lines[$k]){[Windows.Forms.SendKeys]::SendWait(($lines[$k] -replace '[+^%~(){}\[\]]','{$0}'))}
+   # from Freefall (MIT): one character per call with a pause, because bursts drop and repeat characters
+   $front=[W.U]::GetForegroundWindow()
+   foreach($m in [regex]::Matches(($a.text -replace "`r`n","`n"),'(?s)[\uD800-\uDBFF][\uDC00-\uDFFF]|.')){
+    $c=$m.Value
+    if([W.U]::GetForegroundWindow() -ne $front){throw 'the window changed while typing, so I stopped'}
+    if($c -eq "`n"){[Windows.Forms.SendKeys]::SendWait('+{ENTER}')}
+    elseif($c -eq "`t"){[Windows.Forms.SendKeys]::SendWait('{TAB}')}
+    elseif(-not [W.U]::Unit($c)){throw 'Windows blocked the typing (is that app running as administrator?)'}
+    Start-Sleep -m 15
+   }
+  }
+  'chord'{
+   $h=[W.U]::GetForegroundWindow();$p=[uint32]0;[void][W.U]::GetWindowThreadProcessId($h,[ref]$p)
+   if($a.browser -and (Get-Process -Id $p).ProcessName -notmatch '^(chrome|msedge|firefox|brave|opera|vivaldi|explorer)$'){return @{skip=$true}}
+   if($a.show){[void][W.U]::ShowWindowAsync($h,$a.show);return @{}}
+   # Windows-key and media keys never reach a terminal; everything else is checked
+   if(-not ($a.keys|?{$_ -eq 91 -or ($_ -ge 173 -and $_ -le 179)})){Guard}
+   foreach($n in 1..$a.times){
+    foreach($k in $a.keys){[W.U]::keybd_event($k,0,[uint32](($k -ge 33 -and $k -le 46) -or $k -eq 91 -or $k -ge 173 -and $k -le 179),0)}
+    for($i=$a.keys.Count-1;$i -ge 0;$i--){$k=$a.keys[$i];[W.U]::keybd_event($k,0,[uint32](2+[int](($k -ge 33 -and $k -le 46) -or $k -eq 91 -or $k -ge 173 -and $k -le 179)),0)}
+    Start-Sleep -m 40
    }
   }
   'key'{Guard;[Windows.Forms.SendKeys]::SendWait($a.keys)}
