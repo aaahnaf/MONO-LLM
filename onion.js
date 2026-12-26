@@ -263,7 +263,7 @@ async function browse(task,{ask,confirm,onSite=()=>{},signal=new AbortController
   return[...lists,...pages];
 }
 // Direct search: the code finds, checks and reads the sites, so it never depends on the model steering
-const DEEP=/\b(secret|hidden|unlisted|deeper|deepest|deep search|more)\b/i,ADULT=/porn|\bsex|nude|naked|erotic|\bxxx|\badult|escort/i;
+const DEEP=/\b(secret|hidden|unlisted|deeper|deepest|deep search|more)\b/i;
 const FILLER=/\b(secret|hidden|unlisted|deeper|deepest|deep search|even|hiding|truth|looking|find|show|list|give|get|me|us|an?|the|some|any|on|in|of|to|for|from|about|that|this|which|are|is|with|using|use|via|through|tor|onion|dark ?web|sites?|websites?|links?|pages?|search|please|can|could|you|i|want|need|active|online|working|live|and|or|what|who|how|sources?|more)\b/gi;
 const wantsList=t=>/\b(sites?|websites?|links?|onions|forums?|mirrors?|addresses)\b/i.test(t)&&/\b(find|show|list|give|get|search|any|active|working|online|live)\b/i.test(t);
 const DIG=/\b(hiding|truth|cover(ed|ing)?[- ]?ups?|conceal\w*|scandals?|corruption|leak\w*|investigat\w*|expos(e|ed|ing)|whistleblow\w*)\b/i;
@@ -306,9 +306,9 @@ async function research(task,{onSite=()=>{},signal=new AbortController().signal,
         onSite(no+(linked?'opening a linked site':'opening '+r.url+' · '+r.title));
         try{
           const p=await load(r.url,c,{timeout:35000}),title=(p.title||r.title).slice(0,80),key=title+p.text.slice(0,200),all=title+' '+p.text;
-          // pages reached by following links were not screened by the search engine, so they must match the topic and have no adult content
+          // pages reached by following links were not screened by the search engine, so they must match the topic and pass child-exploitation safeguards
           if(n>=max||seen.has(key)){onSite(no+(n>=max?'online, but enough found':'copy of a site already found'));continue}
-          if(BAD.test(all)||linked&&ADULT.test(all)){onSite(no+'skipped by the safety filter');continue}
+          if(BAD.test(all)){onSite(no+'skipped by the child-exploitation safety filter');continue}
           if(linked&&!score(all.slice(0,4000))){onSite(no+'skipped, off topic');continue}
           seen.add(key);onSite('online: '+p.url+'\n   '+title+'\n   '+p.text.slice(0,160)+'\n   '+p.links.length+' onion links on this page');
           up.push({url:p.url,title,about:r.about||p.text.slice(0,140),extract:p.text.slice(0,1500),score:rank(r)+score(p.text.slice(0,4000)),linked:+linked,links:p.links,docs:docsIn(p.links),...evidence(p.text)});
@@ -336,12 +336,12 @@ async function research(task,{onSite=()=>{},signal=new AbortController().signal,
   else if(deep){
     const visited=new Set([...hosts.keys(),...shown]);
     let from=[...up];
-    // "deepest" keeps going, one link further each round, from the pages that passed the filters
+    // "deepest" keeps going, one link further each round, from the pages that passed safety checks
     for(let hop=1;hop<=(/\bdeepest\b/i.test(task)?3:1)&&from.length&&!signal.aborted;hop++){
       const more=new Map();
       for(const x of from)if(x.score)for(const l of x.links){
         const h=new URL(l.url).hostname;
-        if(!visited.has(h)&&!more.has(h)&&!banned(ctx,h)&&!BAD.test(l.label+' '+l.url)&&!ADULT.test(l.label))more.set(h,{url:new URL('/',l.url).href,title:l.label,about:''});
+        if(!visited.has(h)&&!more.has(h)&&!banned(ctx,h)&&!BAD.test(l.label+' '+l.url))more.set(h,{url:new URL('/',l.url).href,title:l.label,about:''});
       }
       const next=[...more.values()].sort((a,b)=>rank(b)-rank(a)).slice(0,40),before=up.length;
       next.forEach(r=>visited.add(new URL(r.url).hostname));

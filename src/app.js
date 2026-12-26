@@ -172,8 +172,10 @@ async function send(){
   try{
     let prompt=full;
     const onion=$('onion').checked||/\b(use|using|on|via|through|search)\s+(the\s+)?(tor|onion|dark\s?web)\b|\bonion (sites?|links?)\b/i.test(text);
+    
+    let failed='';
     if($('web').checked||onion){
-      status(onion?'Searching through Tor…':'Searching the web…',true);let failed='';
+      status(onion?'Searching through Tor…':'Searching the web…',true);
       const cancel=()=>window.native.cancel();stop.signal.addEventListener('abort',cancel);
       const t0=Date.now(),tick=()=>head.textContent='Activity · '+Math.round((Date.now()-t0)/1000)+'s'+(online?' · '+online+' online':''),timer=setInterval(tick,1000);
       try{pages=await window.native.web(text,onion,u=>{sites.hidden=false;if(u.startsWith('online: '))online++;const end=log.scrollHeight-log.scrollTop-log.clientHeight<30,stick=near();log.append(el('div','',u));if(end)log.scrollTop=log.scrollHeight;tick();if(stick)down()})}catch(err){failed=String(err.message||err).replace(/^.*?Error: /,'')}

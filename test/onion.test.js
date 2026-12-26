@@ -95,12 +95,13 @@ test('direct search lists only online sites',async()=>{
   assert.ok(r.every(x=>x.url.includes('.onion')));
 });
 
-test('deeper search finds unlisted sites and skips adult and banned ones',async()=>{
+test('deeper search finds unlisted and adult sites but skips child-exploitation and banned ones',async()=>{
   const {research}=require('../onion');
   const r=await research('find secret sites about forum',{ports:[tor.address().port],engines:['http://'+E]});
   const got=JSON.stringify(r.map(x=>x.url));
   assert.ok(got.includes(C));
-  assert.ok(!got.includes(F)&&!got.includes(B));
+  assert.ok(got.includes(F),'adult-content results are no longer filtered');
+  assert.ok(!got.includes(B),'abuse-blocklisted sites remain blocked');
 });
 
 test('deepest search goes more than one link out',async()=>{
