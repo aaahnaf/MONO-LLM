@@ -14,3 +14,9 @@ Push to GitHub and run the **Build Windows exe** action.
 
 ## Desktop control (Windows)
 Click the monitor icon, load a model, then press **/** in any app and type a task. **Esc** stops it. Turn the icon off to get the / key back. Adapted from the ideas in Freefall (MIT).
+
+## Models from Hugging Face
+Click the download arrow, search, pick a quant, Download, then Load. Public models only.
+
+## Voice
+Click the mic and speak. It stops when you pause; click again to stop it yourself. Offline after installing. English, German, French, Spanish, Italian, Dutch and Polish.

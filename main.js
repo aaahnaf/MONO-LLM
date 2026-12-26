@@ -1,5 +1,6 @@
 const {app,BrowserWindow,Menu,protocol,shell,ipcMain,session}=require('electron');
 const fs=require('fs'),path=require('path'),net=require('net'),crypto=require('crypto'),{spawn}=require('child_process'),agent=require('./agent');
+require('./services');
 if(!app.requestSingleInstanceLock())app.quit();
 protocol.registerSchemesAsPrivileged([{scheme:'app',privileges:{standard:true,secure:true,supportFetchAPI:true,stream:true}}]);
 let server,port,web;
@@ -30,8 +31,14 @@ async function load(files,o){
   if(!models.length)throw new Error('that is only the vision add-on (mmproj). Select the model too');
   const model=models[0],auto=picked?null:nearby(model);
   let info;
-  try{info=await boot(model,picked||auto,o)}catch(e){if(!auto)throw e;info=await boot(model,null,o)}
+  try{info=await fit(model,picked||auto,o)}catch(e){if(!auto)throw e;info=await fit(model,null,o)}
   last=models;return{...info,name:path.basename(model)};
+}
+// try the asked context first, then halve it (down to 4096) if the computer cannot hold it
+async function fit(model,proj,o){
+  for(let n=o.n_ctx;;n=Math.max(4096,n>>1)){
+    try{return await boot(model,proj,{...o,n_ctx:n})}catch(e){if(n<=4096||/took too long/.test(e.message))throw e}
+  }
 }
 async function boot(model,proj,o){
   await unload();port=await freePort();
@@ -43,10 +50,12 @@ async function boot(model,proj,o){
   while(!dead){
     if(Date.now()>until){p.kill();throw new Error('the model took too long to load')}
     try{if((await fetch(`http://127.0.0.1:${port}/health`)).ok){
-      const m=(await(await fetch(`http://127.0.0.1:${port}/props`,{headers:{Authorization:'Bearer '+key}})).json()).modalities||{};
       const auth={headers:{Authorization:'Bearer '+key}};
+      const props=await(await fetch(`http://127.0.0.1:${port}/props`,auth)).json(),m=props.modalities||{};
+      // the engine lowers the context for models trained on less: report the real size
+      const ctx=props.default_generation_settings?.n_ctx||o.n_ctx;
       let top=o.n_ctx;try{top=(await(await fetch(`http://127.0.0.1:${port}/v1/models`,auth)).json()).data[0].meta.n_ctx_train||top}catch{}
-      cur={model,proj,o,ctx:o.n_ctx,max:Math.max(o.n_ctx,Math.min(top,131072))};
+      cur={model,proj,o,ctx,max:Math.max(ctx,Math.min(top,131072))};
       agent.reset();
       return{vision:!!m.vision,audio:!!m.audio,ctx:cur.ctx,max:cur.max};
     }}catch{}
@@ -105,14 +114,14 @@ app.whenReady().then(()=>{
   win.webContents.on('will-navigate',e=>e.preventDefault());
   win.loadURL('app://chat/');
   app.on('second-instance',()=>{if(win.isDestroyed())return;if(win.isMinimized())win.restore();win.show();win.focus()});
-  agent.setup(win,async(messages,schema,signal,warm)=>{
+  agent.setup(win,async(messages,schema,signal,warm,retry)=>{
     if(!server)throw new Error('open GGUF Chat and load a model first');
-    const r=await fetch(`http://127.0.0.1:${port}/v1/chat/completions`,{method:'POST',signal:AbortSignal.any([signal,AbortSignal.timeout(120000)]),headers:{'Content-Type':'application/json',Authorization:'Bearer '+key},body:JSON.stringify({messages,temperature:0,max_tokens:warm||1200,cache_prompt:true,chat_template_kwargs:{enable_thinking:false},...(schema&&{response_format:{type:'json_object',schema}})})}).catch(e=>{throw e.message==='fetch failed'?new Error('the model stopped, load it again'):e});
+    const r=await fetch(`http://127.0.0.1:${port}/v1/chat/completions`,{method:'POST',signal:AbortSignal.any([signal,AbortSignal.timeout(120000)]),headers:{'Content-Type':'application/json',Authorization:'Bearer '+key},body:JSON.stringify({messages,temperature:retry?0.4:0,repeat_penalty:retry?1.15:1.05,max_tokens:warm||1200,cache_prompt:true,chat_template_kwargs:{enable_thinking:false},...(schema&&{response_format:{type:'json_object',schema}})})}).catch(e=>{throw e.message==='fetch failed'?new Error('the model stopped, load it again'):e});
     if(!r.ok)throw new Error((await r.text()).slice(0,150));
     if(warm)return;
     const msg=(await r.json()).choices[0].message,out=msg.content||msg.reasoning_content||'',json=out.replace(/<think>[\s\S]*?<\/think>/g,'').match(/\{[\s\S]*\}/);
     if(!json)throw new Error('the model did not answer with an action, try an instruct model');
-    return JSON.parse(json[0]);
+    try{return JSON.parse(json[0])}catch{throw new Error('the model did not finish its answer')}
   });
 });
 app.on('will-quit',unload);

@@ -112,15 +112,32 @@ go to notepad and write i will be late and save -> {"steps":["open Notepad","typ
 open settings bluetooth -> {"steps":["open Settings","click Bluetooth"]}
 chrome weather in dhaka -> {"steps":["open Chrome","search for weather in Dhaka"]}
 search for cats and dogs -> {"steps":["search for cats and dogs"]}`;
-const PLANNED={type:'object',properties:{steps:{type:'array',minItems:1,maxItems:8,items:{type:'string',minLength:3}}},required:['steps']};
+const PLANNED={type:'object',properties:{steps:{type:'array',minItems:1,maxItems:8,items:{type:'string',minLength:3,maxLength:1000}}},required:['steps']};
 // match what the step names against what is on screen, in any app
 const norm=t=>String(t).toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu,' ').trim();
+// the same word or phrase over and over is a model stuck in a loop
+const repeats=t=>{const w=norm(t).split(' ');for(let n=1;n<=8;n++)for(let i=n,run=0;i<w.length;i++){run=w[i]===w[i-n]?run+1:0;if(run>=n*(n===1?4:3))return true}return false};
+const garbled=(t,goal)=>repeats(t)&&!repeats(goal)&&!/\b(times|repeat|again|copies)\b/i.test(goal);
+// a small planner can list one step many times: keep a repeat only if the person asked twice
+function tidy(plan,goal){
+  if(plan.some(p=>garbled(p,goal)))return split(goal);
+  if(/\b(twice|again|times|repeat)\b/i.test(goal))return plan;
+  const seen=new Set();
+  return plan.filter(p=>{
+    if(!/^(open|type|write|search|send)\b/i.test(p))return true;
+    const key=norm(p),what=key.replace(/^(open|type|write|search( for)?|send) /,''),twice=norm(goal).split(what).length>2;
+    if(seen.has(key)&&!twice)return false;
+    seen.add(key);return true;
+  });
+}
+// how often one step may do the very same thing
+const limit=(action,name)=>action==='type'||action==='open'?1:action==='scroll'?6:/^(tab|up|down|left|right|pageup|pagedown|backspace|delete)$/.test(name)?8:2;
 const CLICKABLE=/Button|Hyperlink|ListItem|MenuItem|TabItem|TreeItem|DataItem|CheckBox|RadioButton/;
 function pick(step,items,mem){
   const find=(f,type=CLICKABLE)=>items.findIndex(e=>type.test(e.type)&&f(norm(e.name)));
   let m=step.match(/^(?:search(?: for)?|look up)\s+(.+)$/i),i;
   if(m){
-    if(mem.typed)return{key:'enter',final:true};
+    if(mem.typed)return{key:'enter',final:true,sure:mem.safe};
     i=find(n=>/search|find/.test(n)&&!/address/.test(n),/Edit|ComboBox/);
     if(i>=0)return{i,type:m[1]};
     return !mem.clicked&&(i=find(n=>/^search\b/.test(n)))>=0?{i}:null;
@@ -128,7 +145,8 @@ function pick(step,items,mem){
   m=step.match(/^(click|press|select|choose|play|like|follow|subscribe|save|pause)\b\s*(?:on )?(.*)$/i);
   if(!m)return null;
   const verb=m[1].toLowerCase(),play=verb==='play';
-  if(verb==='press'&&Object.hasOwn(KEYS,m[2].toLowerCase()))return{key:m[2].toLowerCase(),final:true};
+  const spoken=m[2].trim().toLowerCase(),named=Object.hasOwn(ALIAS,spoken)?ALIAS[spoken]:spoken;
+  if(verb==='press'&&Object.hasOwn(KEYS,named))return{key:named,final:true,sure:true};
   const t=norm(m[2]).replace(/\b(the|a|an|this|that|button|song|video|track|first|it|one)\b/g,'').replace(/\s+/g,' ').trim();
   if(!t){
     if(verb==='click'||verb==='press'||verb==='select'||verb==='choose')return null;
@@ -149,15 +167,16 @@ function pick(step,items,mem){
 const WRITES=/\b(type|write|search|find|send|message|reply|comment|enter|fill|look up|go to|name|save)\b/i;
 function schema(n,step,ban,keys){
   const s=(a,item,text)=>({type:'object',properties:{action:{const:a},item,text},required:['action','item','text']});
-  const no={const:-1},any={type:'string',minLength:1},num={type:'integer',minimum:0,maximum:n-1};
-  return{anyOf:[s('open',no,any),...(WRITES.test(step)&&ban!=='type'?[s('type',n?{anyOf:[no,num]}:no,any)]:[]),s('wait',no,{const:''}),...(keys.length?[s('key',no,{enum:keys})]:[]),s('scroll',no,{enum:['up','down']}),s('done',no,{type:'string'}),...(n?[s('click',num,{const:''})]:[])]};
+  const no={const:-1},str=max=>({type:'string',minLength:1,maxLength:max}),num={type:'integer',minimum:0,maximum:n-1};
+  const all=[['open',no,str(200)],...(WRITES.test(step)?[['type',n?{anyOf:[no,num]}:no,str(1500)]]:[]),['wait',no,{const:''}],...(keys.length?[['key',no,{enum:keys}]]:[]),['scroll',no,{enum:['up','down']}],['done',no,{type:'string',maxLength:200}],...(n?[['click',num,{const:''}]]:[])];
+  return{anyOf:all.filter(x=>!ban.has(x[0])).map(x=>s(...x))};
 }
 const ALIAS={return:'enter',escape:'esc',del:'delete'};
 async function task(goal){
   if(run)return;
   const me=run=new AbortController(),done=[],stop=()=>me.signal.aborted;
   const act=async c=>{acting=true;try{return await ps(c)}finally{if(run===me)acting=false}};
-  let hwnd=target,last='',same=0,fails=0,max=100,end='Stopped after 40 steps';
+  let hwnd=target,fails=0,max=100,end='Stopped after 40 steps';
   const tried=new Set(),used=new Map(),spent=x=>used.get(x)>=2,mark=x=>used.set(x,(used.get(x)||0)+1),closing=/\b(close|quit|exit|minimi[sz]e)\b/i.test(goal);
   let prev='',stuck=0,helps=0,waits=0;
   // wait only until controls have appeared, never more than a few seconds: music and video pages never stop changing
@@ -173,19 +192,21 @@ async function task(goal){
     }
   };
   let steps=split(goal),mem={};
-  let k=0,where='',acted=0,early=0;
-  const next=()=>{k++;acted=early=same=0;last='';mem={};stuck=helps=waits=0};
+  let k=0,acted=0,early=0,blocked=0,stale=0;
+  const tally=new Map(),ban=new Set();
+  const next=()=>{k++;acted=early=blocked=stale=0;tally.clear();ban.clear();mem={};stuck=helps=waits=0};
   bar.hide();overlay();esc();
   try{
     show('Understanding… (Esc stops)');
-    try{const r=await ask([{role:'system',content:PLAN},{role:'user',content:goal}],PLANNED,me.signal);if(r.steps?.length)steps=r.steps.map(String)}catch(e){if(/load a model/.test(e.message))throw e}
+    try{const r=await ask([{role:'system',content:PLAN},{role:'user',content:goal}],PLANNED,me.signal);if(r.steps?.length)steps=tidy(r.steps.map(String),goal)}catch(e){if(/load a model/.test(e.message))throw e}
+    if(!steps.length)steps=[goal];
     for(let step=0;step<40&&!stop();step++){
       try{
-        const d=!tried.has(k)&&route(steps[k],where);tried.add(k);
+        const d=!tried.has(k)&&route(steps[k]);tried.add(k);
         if(d){
           show('Opening '+d.where+'…');await act({op:'open',text:d.text});
           if(stop())return;
-          where=d.where;done.push('completed: '+steps[k]);next();hwnd=null;
+          done.push('completed: '+steps[k]);next();hwnd=null;seen=null;
           if(k>=steps.length){end='Done';break}
           await sleep(1800);continue;
         }
@@ -202,17 +223,25 @@ async function task(goal){
         stuck=sig===prev?stuck+1:0;prev=sig;
         const view=items.map((e,i)=>`${i} ${e.type} ${JSON.stringify(e.name.slice(0,60))}`).join('\n');
         show('Thinking…');
-        if(stuck>=2){
+        const p=mem.nopick?null:pick(steps[k],items,mem);
+        if(!p&&stuck>=2){
           if(helps++>=2){end=`I could not finish "${steps[k]}". The screen is not changing.`;break}
-          const h=await ask([{role:'system',content:'A computer task is stuck. Say what is on the screen and one DIFFERENT thing to try. Never suggest closing anything.'},{role:'user',content:`Step: ${steps[k]}\nTried: ${done.slice(-6).join('; ')}\nWindow: ${s.title}\nItems:\n${view}`}],{type:'object',properties:{seeing:{type:'string'},next:{type:'string'}},required:['seeing','next']},me.signal);
+          const h=await ask([{role:'system',content:'A computer task is stuck. Say what is on the screen and one DIFFERENT thing to try. Never suggest closing anything.'},{role:'user',content:`Step: ${steps[k]}\nTried: ${done.slice(-6).join('; ')}\nWindow: ${s.title}\nItems:\n${view}`}],{type:'object',properties:{seeing:{type:'string',maxLength:200},next:{type:'string',maxLength:200}},required:['seeing','next']},me.signal,0,true);
           if(stop())return;
-          done.push(`stuck. On screen: ${h.seeing}. Try instead: ${h.next}`.slice(0,300));stuck=0;same=0;show('Trying another way…');hwnd=s.hwnd;continue;
+          done.push(`stuck. On screen: ${h.seeing}. Try instead: ${h.next}`.slice(0,300));stuck=0;show('Trying another way…');hwnd=s.hwnd;continue;
         }
-        const p=pick(steps[k],items,mem);
-        if(p?.done){done.push('completed: '+steps[k]);next();hwnd=s.hwnd;if(k>=steps.length){end='Done';break}continue}
-        const a=p?(p.key?{action:'key',item:-1,text:p.key}:{action:p.type?'type':'click',item:p.i,text:p.type||''}):await ask([{role:'system',content:max>25?system():SYSTEM},{role:'user',content:`Task: ${goal}\nCurrent step ${k+1} of ${steps.length}: ${steps[k]}\nDone so far: ${done.slice(-8).join('; ')||'nothing'}\nWindow: ${JSON.stringify(s.title)}\nFocused: ${JSON.stringify(s.focused)}\nItems:\n${view}`}],schema(items.length,steps[k],same?last.split(' ')[0]:'',keys),me.signal);
+        const a=p?(p.key?{action:'key',item:-1,text:p.key}:{action:p.type?'type':'click',item:p.i,text:p.type||''}):await ask([{role:'system',content:max>25?system():SYSTEM},{role:'user',content:`Task: ${goal}\nCurrent step ${k+1} of ${steps.length}: ${steps[k]}\nDone so far: ${done.slice(-8).join('; ')||'nothing'}\nWindow: ${JSON.stringify(s.title)}\nFocused: ${JSON.stringify(s.focused)}\nItems:\n${view}`}],schema(items.length,steps[k],new Set([...ban,...(waits>=2?['wait']:[])]),keys),me.signal,0,fails>0||blocked>0);
         if(stop())return;
+        ban.clear();
         let text=String(a.text||'');
+        // a small model sometimes types the instruction itself
+        const words=steps[k].replace(/^(type|write|search(?: for)?)\s+/i,'');
+        if(a.action==='type'&&norm(text)===norm(steps[k])&&words!==steps[k])text=words;
+        if((a.action==='type'||a.action==='open')&&garbled(text,goal)){
+          if(++fails>2){end='Stopped: the model kept repeating words. Try another model.';break}
+          done.push('that answer repeated words over and over, answer again and keep it short');hwnd=s.hwnd;continue;
+        }
+        if(a.action==='done'&&garbled(text,goal))text='';
         if(a.action==='type'&&/^[^\s/:@=]+(\+[^\s+/:@=]+){2,}$/.test(text))text=text.replace(/\+/g,' ');
         const item=items[a.item],low=text.trim().toLowerCase(),name=Object.hasOwn(ALIAS,low)?ALIAS[low]:low,key=Object.hasOwn(KEYS,name)?KEYS[name]:null;
         if(a.action==='wait'&&waits++<2){show('Waiting…');await sleep(2000);stuck=0;hwnd=s.hwnd;continue}
@@ -225,15 +254,24 @@ async function task(goal){
         if(a.action==='open'&&text){if(/^[\w-]+(\.[\w-]+)*\.(com|org|net|io|ai|dev|edu|gov|bd|uk|in|co|app|me|info)(\/\S*)?$/i.test(text))text='https://'+text;cmd={op:'open',text};what='open '+text}
         else if(a.action==='click'&&item){at=item;cmd={op:'click',x:item.x,y:item.y};what=`click "${item.name||item.type}"`}
         else if(a.action==='type'&&text){cmd={op:'type',text};what=`type "${text.slice(0,60)}"`;if(item&&/Edit|ComboBox|Document/.test(item.type)){at=item;first={op:'click',x:item.x,y:item.y,hwnd:s.hwnd};what+=` into "${item.name||item.type}"`}}
-        else if(a.action==='key'&&key&&keys.includes(name)){cmd={op:'key',keys:key};what='press '+name}
+        else if(a.action==='key'&&key&&(p?.key||keys.includes(name))){cmd={op:'key',keys:key};what='press '+name}
         else if(a.action==='scroll'){at=item||items[Math.floor(items.length/2)];if(at){cmd={op:'scroll',x:at.x,y:at.y,d:low==='up'?480:-480};what='scroll '+low}}
-        if(cmd&&p?.type)cmd.replace=true;
+        if(cmd&&(p?.type||(cmd.op==='type'&&first&&/Edit|ComboBox/.test(item.type)&&/^(search|look up)\b/i.test(steps[k]))))cmd.replace=true;
         if(cmd&&p?.dbl)cmd.double=true;
         if(!cmd){done.push('invalid reply, use a listed item or key');hwnd=s.hwnd;if(++fails>3){end='The model keeps giving unusable answers, try another one';break}continue}
         if(cmd.op!=='open')cmd.hwnd=s.hwnd;
-        same=what===last?same+1:0;last=what;
-        if(same>(/^(scroll|press)/.test(what)?6:2)){end='Stopped: the model kept repeating "'+what+'"';break}
-        const risky=(key==='{ENTER}'&&!p?.key&&!/search|address|url|find/i.test(s.focused))||(a.action==='key'&&key==='{DEL}')||(a.action==='click'&&!/Edit|ComboBox|Document/.test(item.type)&&RISKY.test(item.name))||(cmd.op==='open'&&text.startsWith('http')&&text.length>100);
+        // remember everything done in this step, so A, B, A, B is caught as well as A, A, A
+        const mine=a.action+'|'+(a.action==='click'?id(item):a.action==='key'?name:low),before=tally.get(mine);
+        if(before&&before.n>=limit(a.action,name)){
+          if(++blocked>2){
+            // carry on only if doing it visibly worked and there is more to do
+            if(before.sig!==sig&&k<steps.length-1){done.push('completed: '+steps[k]);next();hwnd=s.hwnd;continue}
+            end=`I stopped so I would not repeat myself. I already did: ${what}. Please check the screen.`;break;
+          }
+          if(p)mem.nopick=true;else if(a.action!=='click')ban.add(a.action);
+          done.push(`already did ${what}. Do NOT do it again. If the step is finished, answer done`);hwnd=s.hwnd;continue;
+        }
+        const risky=(key==='{ENTER}'&&!p?.sure&&!/search|address|url|find/i.test(s.focused))||(a.action==='key'&&key==='{DEL}')||(a.action==='click'&&!/Edit|ComboBox|Document/.test(item.type)&&RISKY.test(item.name))||(cmd.op==='open'&&text.startsWith('http')&&text.length>100);
         if(risky){
           const yes=await confirm(`Allow: ${what.slice(0,120)} in "${String(s.title||'this window').slice(0,40)}"?`);
           if(stop())return;
@@ -246,13 +284,25 @@ async function task(goal){
         if(stop())return;
         if(!r?.stale){if(first)await sleep(200);if(stop())return;r=await act(cmd)}
         if(stop())return;
-        esc();fails=0;if(!r.stale)acted++;
+        esc();fails=0;
+        if(r.stale){if(++stale>2){end='I could not bring that window to the front, so nothing more was done.';break}}
+        else{acted++;waits=0;tally.set(mine,{n:(before?.n||0)+1,sig})}
         done.push(r.stale?what+' (not done, window changed)':what);
         if(!r.stale&&cmd.op==='click')mark(id(item));
         if(!r.stale&&a.action==='key'&&!p)mark(scr+name);
         await settle(cmd.op==='open'?1500:500);if(stop())return;
-        if(p&&!r.stale){if(p.type)mem.typed=true;else mem.clicked=true}
-        if(p?.final&&!r.stale){done.push('completed: '+steps[k]);next();if(k>=steps.length){end='Done';break}}
+        let finished=p?.final;
+        if(!r.stale){
+          const searching=/^(search|look up)\b/i.test(steps[k]);
+          if(cmd.op==='type'){
+            // after typing a search, the next move is Enter, not typing again
+            if(searching){mem.typed=true;mem.safe=/search|address|url|find/i.test(at?.name||s.focused)}
+            // a plain "type X" step is finished once X is typed
+            else if(/^(type|write)\b/i.test(steps[k])&&!/\bthen\b|\be-?mail\b|\bform\b/i.test(steps[k]))finished=true;
+          }else if(p)mem.clicked=true;
+          if(cmd.op==='open'){const want=norm(steps[k].replace(/^(open|launch|start|go to)\s+/i,''));if(want!==norm(steps[k])&&norm(text).includes(want))finished=true}
+        }
+        if(finished&&!r.stale){done.push('completed: '+steps[k]);next();if(k>=steps.length){end='Done';break}}
       }catch(e){
         if(stop())return;
         esc();

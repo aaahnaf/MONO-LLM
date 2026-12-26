@@ -1,14 +1,18 @@
-<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none';script-src 'unsafe-inline';style-src 'unsafe-inline'">
-<style>body{margin:0;padding:14px;background:#111;color:#eee;font:14px system-ui}input{box-sizing:border-box;width:100%;padding:10px;background:#1d1d1d;color:#eee;border:1px solid #444;border-radius:8px;font:15px system-ui;outline:0}p{margin:8px 2px}</style>
-<input id="q" autocomplete="off"><p id="s"></p><div id="b" hidden><button id="y">Allow</button> <button id="n">Cancel</button></div>
+<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none';script-src 'unsafe-inline' file:;style-src 'unsafe-inline'">
+<style>body{margin:0;padding:14px;background:#111;color:#eee;font:14px system-ui}#row{display:flex;gap:8px}input{flex:1;min-width:0;padding:10px;background:#1d1d1d;color:#eee;border:1px solid #444;border-radius:8px;font:15px system-ui;outline:0}p{margin:8px 2px}#mic{width:42px;background:#1d1d1d;color:#eee;border:1px solid #444;border-radius:8px;cursor:pointer}#mic.on{color:#ef4444;border-color:#ef4444}#mic.wait{opacity:.4}[hidden]{display:none!important}</style>
+<div id="row"><input id="q" autocomplete="off"><button id="mic" title="Talk" aria-label="Talk"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button></div><p id="s"></p><div id="b" hidden><button id="y">Allow</button> <button id="n">Cancel</button></div>
+<script src="voice.js"></script>
 <script>
 let mode='input';
-desk.onStatus(({text,mode:m})=>{mode=m;s.textContent=m==='confirm'?text+' (Esc cancels)':m==='input'?'Enter runs it, Esc closes':text;b.hidden=m!=='confirm';q.hidden=m!=='input';q.placeholder='What should I do?';if(!q.hidden){q.value='';q.focus()}});
+const ear=Mic(mic,t=>{q.value=(q.value+' '+t).trim();q.focus();s.textContent='Check the words, then press Enter'},m=>s.textContent=m);
+mic.onclick=()=>ear.toggle();
+desk.onStatus(({text,mode:m})=>{mode=m;ear.off();s.textContent=m==='confirm'?text+' (Esc cancels)':m==='input'?'Enter runs it, Esc closes':text;b.hidden=m!=='confirm';row.hidden=m!=='input';q.placeholder='What should I do?';if(!row.hidden){q.value='';q.focus()}});
+document.addEventListener('visibilitychange',()=>document.hidden&&ear.off());
 y.onclick=()=>desk.answer(true);n.onclick=()=>desk.answer(false);
 addEventListener('keydown',e=>{
-  if(e.key==='Escape')return desk.close();
-  if(e.key!=='Enter'||e.isComposing)return;
+  if(e.key==='Escape'){ear.off();return desk.close()}
+  if(e.key!=='Enter'||e.isComposing||e.target===mic)return;
   const v=q.value.trim();
-  if(mode==='input'&&v)desk.run(v);
+  if(mode==='input'&&v){ear.off();desk.run(v)}
 });
 </script>

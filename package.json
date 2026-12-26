@@ -23,7 +23,9 @@
    "SKILL.md",
    "bar.html",
    "overlay.html",
-   "dist/**"
+   "dist/**",
+   "services.js",
+   "voice.js"
   ],
   "win": {
    "target": "nsis"
@@ -32,6 +34,10 @@
    {
     "from": "llama",
     "to": "llama"
+   },
+   {
+    "from": "voice",
+    "to": "voice"
    }
   ],
   "nsis": {

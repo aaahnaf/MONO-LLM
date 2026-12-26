@@ -4,11 +4,13 @@ globalThis.pdfjsWorker=pdfWorker;
 import {Native} from './native.js';
 import {marked} from 'marked';
 import DOMPurify from 'dompurify';
+import '../voice.js';
+import {hub} from './hub.js';
 const $=id=>document.getElementById(id);
 let ai=null, history=[], stop=null, busy=false;
-let timer,files=[];
+let timer,files=[],spoken=false;
 const status=(t,stay)=>{const s=$('status');s.textContent=t;s.classList.add('show');clearTimeout(timer);if(!stay)timer=setTimeout(()=>s.classList.remove('show'),5000)};
-const limit=()=>Math.max(2000,((ai?.info.ctx||+$('ctx').value||4096)-1500)*3);
+const limit=()=>Math.max(2000,((ai?.info.ctx||+$('ctx').value||32768)-1500)*3);
 const size=m=>typeof m.content==='string'?m.content.length:m.content[0].text.length;
 const el=(tag,cls,text='')=>{const d=document.createElement(tag);d.className=cls;d.textContent=text;return d};
 const near=()=>{const l=$('log');return l.scrollHeight-l.scrollTop-l.clientHeight<120};
@@ -23,8 +25,9 @@ async function load(list){
   try{
     if(ai){await ai.exit();ai=null}
     const w=new Native();
-    await w.loadModel(list,{n_ctx:+$('ctx').value||4096,n_gpu_layers:$('gpu').checked?999:0});
-    ai=w; $('name').textContent=w.info.name.replace(/\.gguf$/i,''); if($('desk').getAttribute('aria-pressed')!=='true')status('Model ready'+(w.info.vision?' · images':' · text only')+(w.info.audio?' · audio':''));
+    const want=+$('ctx').value||32768;
+    await w.loadModel(list,{n_ctx:want,n_gpu_layers:$('gpu').checked?999:0});
+    ai=w; $('name').textContent=w.info.name.replace(/\.gguf$/i,''); if($('desk').getAttribute('aria-pressed')!=='true')status('Model ready'+(w.info.vision?' · images':' · text only')+(w.info.audio?' · audio':'')+(w.info.ctx<want?' · context '+w.info.ctx:''));
   }catch(err){$('name').textContent='Load model';status('Could not load the model: '+(err.message||err)+'. Try a smaller one or turn off GPU.',true)}
   document.body.classList.remove('loading');document.body.classList.toggle('ready',!!ai); await roomForDesktop(); lock(false);
 }
@@ -128,6 +131,7 @@ async function roomForDesktop(){
   try{status('Making room for desktop mode…',true);await ai.grow()}catch(err){status('Could not grow the context: '+err.message)}
 }
 async function send(){
+  const aloud=spoken;spoken=false;
   const typed=$('input').value.trim(); if(busy||(!typed&&!files.length))return;
   if(!ai)return status('Load a model first');
   const images=files.filter(f=>f.image), sounds=files.filter(f=>f.audio), docs=files.filter(f=>f.text!==undefined), sent=files;
@@ -198,11 +202,14 @@ async function send(){
   if(reply){view.push({role:'bot',text:reply});save();
     const speed=tps?tps.toFixed(1)+' tokens/s':'';
     actions(out,reply,speed,()=>{if(busy)return;history.splice(-2);view.splice(-2);out.previousElementSibling.remove();if(sent.length)out.previousElementSibling.remove();out.remove();files=sent;$('input').value=typed;send()})}
+  // a spoken question gets a spoken answer
+  if(aloud&&reply&&!stop.signal.aborted)speechSynthesis.speak(new SpeechSynthesisUtterance(reply.replace(/```[\s\S]*?```/g,' code block ').replace(/[*#_`>|]/g,'')));
   stop=null; lock(false);
 }
 $('send').onclick=send;
 $('stop').onclick=()=>stop?.abort();
-$('new').onclick=()=>{if(!busy)reset()};
+const quiet=()=>{speechSynthesis.cancel();mic.off()};
+$('new').onclick=()=>{if(!busy){quiet();reset()}};
 $('input').onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();send()}};
 $('gear').onclick=e=>{e.stopPropagation();$('gear').setAttribute('aria-expanded',$('panel').classList.toggle('open'))};
 addEventListener('click',e=>{if(!$('panel').contains(e.target))$('panel').classList.remove('open')});
@@ -218,9 +225,12 @@ $('act').onchange=e=>document.body.classList.toggle('noact',!e.target.checked);
 addEventListener('dragleave',e=>{if(!e.relatedTarget)document.body.classList.remove('drag')});
 addEventListener('drop',e=>{e.preventDefault();document.body.classList.remove('drag');add([...e.dataTransfer.files])});
 list();
+hub(load);
+const mic=Mic($('mic'),(t,paused)=>{const i=$('input');i.value=(i.value+' '+t).trim();i.dispatchEvent(new Event('input'));if(paused&&ai&&!busy){spoken=true;send()}},m=>status('Voice: '+m));
+$('mic').onclick=()=>mic.toggle();
 $('menu').onclick=e=>{e.stopPropagation();$('side').classList.toggle('open')};
 addEventListener('click',e=>{if(e.target.isConnected&&!$('side').contains(e.target))$('side').classList.remove('open')});
-addEventListener('keydown',e=>{if(e.key==='Escape'){stop?.abort();$('side').classList.remove('open');$('panel').classList.remove('open')}});
+addEventListener('keydown',e=>{if(e.key==='Escape'){quiet();stop?.abort();$('side').classList.remove('open');$('panel').classList.remove('open')}});
 async function desktop(want){
   const on=await window.native.desktop(want);
   $('desk').setAttribute('aria-pressed',on);
