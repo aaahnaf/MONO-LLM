@@ -9,7 +9,10 @@ contextBridge.exposeInMainWorld('native',{
   web:(q,onion,onSite)=>{cb=onSite;return ipc.invoke('web',q,onion)},
   cancel:()=>ipc.send('cancel'),
   stopGen:()=>ipc.send('stopgen'),
-  desktop:v=>ipc.invoke('desk-enable',v)
+  desktop:v=>ipc.invoke('desk-enable',v),
+  devGet:()=>ipc.invoke('dev-get'),
+  devSave:o=>ipc.invoke('dev-save',o),
+  devTest:()=>ipc.invoke('dev-test')
 });
 contextBridge.exposeInMainWorld('desk',{
   run:t=>ipc.send('desk-run',t),

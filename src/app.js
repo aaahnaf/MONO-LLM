@@ -230,7 +230,7 @@ const mic=Mic($('mic'),(t,paused)=>{const i=$('input');i.value=(i.value+' '+t).t
 $('mic').onclick=()=>mic.toggle();
 $('menu').onclick=e=>{e.stopPropagation();$('side').classList.toggle('open')};
 addEventListener('click',e=>{if(e.target.isConnected&&!$('side').contains(e.target))$('side').classList.remove('open')});
-addEventListener('keydown',e=>{if(e.key==='Escape'){quiet();stop?.abort();$('side').classList.remove('open');$('panel').classList.remove('open')}});
+addEventListener('keydown',e=>{if(e.key==='Escape'){if(devOpen){closeDev();return}quiet();stop?.abort();$('side').classList.remove('open');$('panel').classList.remove('open')}});
 async function desktop(want){
   const on=await window.native.desktop(want);
   $('desk').setAttribute('aria-pressed',on);
@@ -241,3 +241,72 @@ async function desktop(want){
 window.native.onDesk(t=>status(t,!t.startsWith('Desktop control ready')));
 $('desk').onclick=()=>desktop($('desk').getAttribute('aria-pressed')!=='true');
 if(localStorage.getItem('desk'))desktop(true);
+
+
+// Hidden developer panel: press ArrowUp ten times; Escape closes it.
+let devPanel=null,devOpen=false,arrowCount=0,arrowTimer=null;
+function devNode(tag,cls,txt=''){const n=document.createElement(tag);if(cls)n.className=cls;if(txt)n.textContent=txt;return n}
+async function openDev(){
+  if(devOpen)return;devOpen=true;
+  const css=devNode('style');
+  css.textContent=`
+  #devveil{position:fixed;inset:0;z-index:30;background:#0009;backdrop-filter:blur(12px);display:grid;place-items:center;padding:16px}
+  #devbox{width:min(620px,100%);max-height:min(90vh,820px);overflow:auto;background:var(--s);color:var(--ink);border:1px solid var(--line);border-radius:24px;padding:22px;box-shadow:0 24px 90px #0008;display:grid;gap:15px}
+  #devbox .devhead{display:flex;align-items:center;justify-content:space-between;gap:12px}
+  #devbox .devtag{font:600 10px/1.5 ui-monospace,monospace;letter-spacing:.16em;color:#16a34a}
+  #devbox h2{font-size:22px;line-height:1.2;margin:3px 0}
+  #devbox p,#devbox small{color:var(--mute);margin:0;line-height:1.5}
+  #devbox label{display:grid;gap:6px;font-size:13px;font-weight:600}
+  #devbox input,#devbox select{width:100%;background:var(--s2);border:1px solid var(--line);border-radius:11px;padding:10px 12px;color:inherit}
+  #devbox input[type=range]{padding:0;accent-color:var(--ink)}
+  #devbox .devrow{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+  #devbox .devactions{display:flex;flex-wrap:wrap;gap:8px}
+  #devbox button{border:1px solid var(--line);border-radius:99px;background:var(--s2);padding:9px 15px}
+  #devbox button.primary{background:var(--ink);color:var(--inv)}
+  #devbox .devstatus{min-height:22px;font-size:12px;color:var(--mute)}
+  #devbox .devnote{border:1px solid var(--line);border-radius:12px;padding:11px 13px;font-size:12px}
+  @media(max-width:520px){#devbox .devrow{grid-template-columns:1fr}}
+  `;
+  const veil=devNode('div');veil.id='devveil';
+  const box=devNode('section');box.id='devbox';box.setAttribute('role','dialog');box.setAttribute('aria-modal','true');box.setAttribute('aria-label','Developer mode');
+  const head=devNode('div','devhead'),titles=devNode('div'),tag=devNode('div','devtag','GGUF CHAT / INTERNAL TOOLS'),title=devNode('h2','','Developer Mode'),close=devNode('button','','Close  ·  Esc');
+  titles.append(tag,title);head.append(titles,close);
+  const intro=devNode('p','','Experimental controls for desktop-agent testing. This panel is hidden behind the ten-arrow unlock sequence.');
+  const provider=devNode('select');[['local','Local GGUF'],['groq','Groq API · Qwen 3.8 27B']].forEach(([v,t])=>{const o=devNode('option','',t);o.value=v;provider.append(o)});
+  const model=devNode('input');model.value='qwen/qwen3.8-27b';model.placeholder='qwen/qwen3.8-27b';
+  const key=devNode('input');key.type='password';key.autocomplete='off';key.placeholder='gsk_… (stored encrypted on this PC)';
+  const reasoning=devNode('select');[['none','None · fastest'],['low','Low'],['medium','Medium'],['high','High']].forEach(([v,t])=>{const o=devNode('option','',t);o.value=v;reasoning.append(o)});
+  const row=devNode('div','devrow');
+  const providerWrap=devNode('label','','Desktop agent model provider');providerWrap.append(provider);
+  const modelWrap=devNode('label','','Groq model ID');modelWrap.append(model);
+  row.append(providerWrap,modelWrap);
+  const keyWrap=devNode('label','','Groq API key');keyWrap.append(key);
+  const reasonWrap=devNode('label','','Qwen reasoning effort');reasonWrap.append(reasoning);
+  const speedWrap=devNode('label');const speedHead=devNode('div');speedHead.style.display='flex';speedHead.style.justifyContent='space-between';const speedName=devNode('span','','Simulated generation speed');const speedValue=devNode('b','','Off');speedHead.append(speedName,speedValue);
+  const speed=devNode('input');speed.type='range';speed.min='0';speed.max='500';speed.step='1';speed.value='0';
+  const speedNote=devNode('small','','0 = real response timing. Higher values add artificial delay based on estimated output tokens.');
+  speedWrap.append(speedHead,speed,speedNote);
+  const note=devNode('div','devnote','Speed simulation adds a delay after the model returns. It does not change the model’s real tokens/second or stream tokens; use it to stress-test how slowly the desktop agent can receive decisions.');
+  const actions=devNode('div','devactions'),save=devNode('button','primary','Save settings'),test=devNode('button','','Test Groq connection'),forget=devNode('button','','Forget saved key');
+  const statusLine=devNode('div','devstatus','');
+  actions.append(save,test,forget);box.append(head,intro,row,keyWrap,reasonWrap,speedWrap,note,actions,statusLine);veil.append(box);document.body.append(css,veil);devPanel=veil;
+  const setStatus=t=>statusLine.textContent=t;
+  const refresh=async()=>{try{const d=await window.native.devGet();provider.value=d.provider;model.value=d.model;reasoning.value=d.reasoning;speed.value=String(d.simulatedTps);speedValue.textContent=d.simulatedTps?d.simulatedTps+' tok/s':'Off';key.placeholder=d.hasKey?'Saved key is encrypted · enter a new key to replace':'gsk_… (stored encrypted on this PC)';setStatus(d.hasKey?'Encrypted Groq key is saved on this PC.':'No Groq API key saved.')}catch(e){setStatus(e.message)}};
+  speed.oninput=()=>speedValue.textContent=+speed.value?speed.value+' tok/s':'Off';
+  close.onclick=closeDev;veil.addEventListener('mousedown',e=>{if(e.target===veil)closeDev()});
+  save.onclick=async()=>{save.disabled=true;try{const d=await window.native.devSave({provider:provider.value,model:model.value,apiKey:key.value,reasoning:reasoning.value,simulatedTps:+speed.value});key.value='';key.placeholder=d.hasKey?'Saved key is encrypted · enter a new key to replace':'gsk_… (stored encrypted on this PC)';setStatus('Saved. Provider: '+d.provider.toUpperCase()+'. '+(d.hasKey?'Groq key encrypted in Windows app storage.':'No API key saved.'));}catch(e){setStatus('Save failed: '+e.message)}finally{save.disabled=false}};
+  test.onclick=async()=>{test.disabled=true;setStatus('Contacting Groq…');try{const r=await window.native.devTest();setStatus('Connected successfully · '+r.reply)}catch(e){setStatus('Connection failed: '+e.message)}finally{test.disabled=false}};
+  forget.onclick=async()=>{if(!confirm('Forget the saved Groq API key on this PC?'))return;try{const d=await window.native.devSave({provider:provider.value,model:model.value,reasoning:reasoning.value,simulatedTps:+speed.value,clearKey:true});key.value='';key.placeholder='gsk_… (stored encrypted on this PC)';setStatus('Saved key forgotten.')}catch(e){setStatus(e.message)}};
+  await refresh();close.focus();
+}
+function closeDev(){if(!devOpen)return;devOpen=false;devPanel?.remove();devPanel=null;arrowCount=0;clearTimeout(arrowTimer)}
+addEventListener('keydown',e=>{
+  if(devOpen&&e.key==='Escape'){e.preventDefault();e.stopImmediatePropagation();closeDev();return}
+  if(devOpen)return;
+  const typing=e.target?.matches?.('input,textarea,select,[contenteditable="true"]');
+  if(typing)return;
+  if(e.key==='ArrowUp'){
+    arrowCount++;clearTimeout(arrowTimer);arrowTimer=setTimeout(()=>arrowCount=0,5000);
+    if(arrowCount>=10){e.preventDefault();arrowCount=0;clearTimeout(arrowTimer);openDev()}
+  }else if(!['Shift','Control','Alt','Meta'].includes(e.key)){arrowCount=0;clearTimeout(arrowTimer)}
+});
