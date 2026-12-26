@@ -122,7 +122,9 @@ function Run($a){
   'key'{Guard;[Windows.Forms.SendKeys]::SendWait($a.keys)}
   'open'{
    if($a.text -match '^(https?://|spotify:)'){
-    Start-Process $a.text;Start-Sleep -m 1500
+    # the browser that was asked for, or the usual one if it is not installed
+    if($a.browser -match '^(firefox|chrome|msedge|brave)$'){try{Start-Process $a.browser $a.text}catch{Start-Process $a.text}}else{Start-Process $a.text}
+    Start-Sleep -m 1500
     if($a.text -like 'spotify:*'){$p=Get-Process Spotify -ErrorAction SilentlyContinue|?{$_.MainWindowHandle -ne 0}|Select-Object -First 1;if($p){[void](Front $p.MainWindowHandle)}}
     return @{}
    }

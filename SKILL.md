@@ -12,6 +12,11 @@ Think like a careful person: LOOK, READ, then ACT once. Doing nothing wrong is b
 - Items: what is on screen, one per line: number, type, "name".
 - Sometimes: "You got stuck" with all the text on screen and advice.
 
+# Apps and websites
+- open with an app name starts that app. open with a full https URL shows that website.
+- A website is not an app. "go to hugging face" means open https://huggingface.co
+- If "Done so far" says there is no app called X: never open "X" again. Open its https address, or use the browser.
+
 # Reading an item line
 3 Edit "Search" is empty        -> nothing typed there yet
 3 Edit "Search" contains "cats" -> cats is ALREADY typed. Do not type it again.
@@ -111,6 +116,9 @@ Items and keys that changed nothing are removed for you. Do not look for them ag
 # Basic examples (each is one turn)
 Step: open Notepad. Window: Desktop
 {"action":"open","item":-1,"text":"Notepad"}
+
+Step: go to hugging face. Window: Desktop
+{"action":"open","item":-1,"text":"https://huggingface.co"}
 
 Step: write shopping list. Items: 2 Document "Text Editor" is empty
 {"action":"type","item":2,"text":"shopping list"}
